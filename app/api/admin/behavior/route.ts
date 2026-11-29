@@ -258,24 +258,21 @@ export async function GET(request: Request) {
     const rawPlan = normalizePlan(row.plan);
     const rowStatus = str(row.status || "").toLowerCase();
     const stripeSubId = str(row.stripe_subscription_id);
-    const stripeCustomerId = str(row.stripe_customer_id);
-    const referralHistory = bucket.referrals.length > 0;
     const salesHistory = bucket.sales.length > 0;
-    const activeReferral = [...bucket.referrals]
-      .filter((x) => str(x.status).toLowerCase() === "active" && PAID_PLANS.has(normalizePlan(x.plan)))
-      .sort((a, b) => ms(b.updated_at || b.created_at) - ms(a.updated_at || a.created_at))[0];
     const historicPlan = normalizePlan(
-      [...bucket.referrals, ...bucket.sales]
+      [...bucket.sales]
         .sort((a, b) => ms(b.updated_at || b.last_payment_date || b.created_at) - ms(a.updated_at || a.last_payment_date || a.created_at))
         .find((x) => PAID_PLANS.has(normalizePlan(x.plan)))?.plan || rawPlan
     );
-    const effectivePlan = PAID_PLANS.has(rawPlan) ? rawPlan : normalizePlan(activeReferral?.plan);
-    const billingStatus = rowStatus || str(activeReferral?.status || "unknown").toLowerCase();
+    // The users row is the entitlement source of truth. Affiliate referrals
+    // describe attribution/conversion and must never promote a free account.
+    const effectivePlan = rawPlan;
+    const billingStatus = rowStatus;
     const isOwner = OWNER_EMAILS.includes(email) || rawPlan === "owner" || row.is_owner === true || row.is_admin === true || [row.role, row.user_role, row.account_role].some((value) => ["owner", "admin", "administrator"].includes(str(value).toLowerCase()));
     const currentSubscriber = !isOwner && PAID_PLANS.has(effectivePlan) &&
-      (VALID_STATUSES.has(billingStatus) || (!rowStatus && Boolean(stripeSubId || activeReferral)));
+      (VALID_STATUSES.has(billingStatus) || (!rowStatus && Boolean(stripeSubId)));
     const formerSubscriber = !isOwner && !currentSubscriber && (
-      Boolean(stripeSubId || stripeCustomerId) || referralHistory || salesHistory ||
+      Boolean(stripeSubId) || salesHistory ||
       (PAID_PLANS.has(rawPlan) && ["canceled", "cancelled", "inactive", "expired"].includes(billingStatus))
     );
     const isSubscriber = currentSubscriber || formerSubscriber || isOwner;
