@@ -137,7 +137,8 @@ export function ago(iso: string) {
   return `há ${Math.round(d / 365)} ${Math.round(d / 365) === 1 ? "ano" : "anos"}`;
 }
 
-/* ---------- Comentários sem resposta (ler e responder) ---------- */
+/* STANDBY: comentários sem resposta (ler e responder).
+   A interface e as chamadas foram desligadas até a verificação OAuth do Google. */
 export type YTComment = { id: string; videoId: string; author: string; authorImage: string; text: string; publishedAt: string; likes: number };
 export type CommentState = { status: "ok" | "disabled" | "auth" | "quota" | "error"; items: YTComment[]; detail?: string };
 export const YT_COMMENT_SCOPE_HINT = "Para ler e responder comentários, o TubeX precisa da permissão \"Gerenciar sua conta do YouTube\". Essa permissão ainda não está liberada neste login.";

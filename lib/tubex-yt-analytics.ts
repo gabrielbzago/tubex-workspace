@@ -347,7 +347,7 @@ export async function fetchVideoAnalytics(token: string, videoId: string, opts: 
   return { videoId, range, fetchedAt: new Date().toISOString(), core: c, reach: rc, revenue: rv, daily: d, retention: rt, traffic: tr, searchTerms: st, devices: dv, countries: co, demographics: dm };
 }
 
-/* ------------------------------- comentários ------------------------------- */
+/* STANDBY: leitura de comentários, sem chamadas ativas na interface até a verificação OAuth. */
 
 /** Testa a leitura de comentários (commentThreads.list) em um vídeo do próprio canal. */
 export async function checkCommentsAccess(token: string, videoIds: string[]): Promise<CommentsCheck> {
