@@ -206,7 +206,12 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
   const planSlices: Slice[] = [...stats.planCounts.entries()].sort((a, b) => b[1] - a[1]).map(([plan, value], index) => ({ key: `plan:${plan}`, label: plan, value, color: CATEGORICAL[index % CATEGORICAL.length] }));
   const reasonSlices: Slice[] = stats.reasonSlices.map(([label, value], index) => ({ key: `reason:${label}`, label, value, color: label === "Outros" ? "#64748B" : CATEGORICAL[index % CATEGORICAL.length] }));
 
-  const toggle = (key: string) => setFilter((current) => current === key ? "all" : key);
+  const applyFilter = (next: string) => {
+    setFilter(next);
+    setSelectedId(null);
+    requestAnimationFrame(() => document.getElementById("admin-subscriber-list")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+  const toggle = (key: string) => applyFilter(filter === key ? "all" : key);
   const visible = useMemo(() => {
     const list = accounts.filter((row) => {
       let ok = true;
@@ -338,14 +343,17 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
         </>}
       </div>
 
-      <section className="tx-surface rounded-2xl p-5">
+      <section id="admin-subscriber-list" className="tx-surface scroll-mt-5 rounded-2xl p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-black">{isFree ? "Contas sem assinatura" : "Contas assinantes"}</h2>
-            <p className="mt-1 text-xs text-[var(--tx-muted)]">{n(visible.length)} contas{filterLabel ? <> · filtro: <b>{filterLabel}</b> <button onClick={() => setFilter("all")} className="ml-1 underline">limpar</button></> : null}. Clique em uma linha para ver o detalhe.</p>
+            <p className="mt-1 text-xs text-[var(--tx-muted)]">{n(visible.length)} contas{filterLabel ? <> · filtro: <b>{filterLabel}</b> <button onClick={() => applyFilter("all")} className="ml-1 underline">limpar</button></> : null}. Clique em uma linha para ver o detalhe.</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <select value={filter.includes(":") || filter === "quota" ? "all" : filter} onChange={(event) => setFilter(event.target.value)} className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-xs">
+            {!isFree && <select aria-label="Filtrar por plano" value={filter.startsWith("plan:") ? filter.slice(5) : "all"} onChange={(event) => applyFilter(event.target.value === "all" ? "all" : `plan:${event.target.value}`)} className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-xs">
+              <option value="all">Todos os planos</option>{[...stats.planCounts.keys()].sort().map((plan) => <option key={plan} value={plan}>{plan}</option>)}
+            </select>}
+            <select aria-label="Filtrar por status" value={filter.includes(":") || filter === "quota" ? "all" : filter} onChange={(event) => applyFilter(event.target.value)} className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-xs">
               <option value="all">Todos os status</option>{(Object.keys(STATUS) as Status[]).map((key) => <option key={key} value={key}>{key === "canceled" && isFree ? "Ex-assinante" : STATUS[key].label}</option>)}
             </select>
             <label className="relative"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--tx-muted)]"/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar nome ou e-mail" className="w-full rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] py-2 pl-9 pr-3 text-xs sm:w-60"/></label>
