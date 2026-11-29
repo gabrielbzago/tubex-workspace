@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isTubeXOwner } from "@/lib/tubex-owner";
 import { fetchAllPages } from "@/lib/tubex-paged";
 import { createHmac } from "node:crypto";
+import { getResendFromEmail } from "@/lib/resend-config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,7 +33,7 @@ export async function GET(request: Request) {
     recipients(),
     supabaseAdmin.from("achievement_email_logs").select("id,email,kind,status,created_at,error").like("kind", "campaign:%").order("created_at", { ascending: false }).limit(30),
   ]);
-  return NextResponse.json({ recipients: list.length, recent: logs.data || [], emailReady: Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL) }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({ recipients: list.length, recent: logs.data || [], emailReady: Boolean(process.env.RESEND_API_KEY && getResendFromEmail()) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] || char));
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
   const admin = await owner(request);
   if (!admin) return NextResponse.json({ error: "forbidden" }, { status: 403 });
   const apiKey = process.env.RESEND_API_KEY || "";
-  const from = process.env.RESEND_FROM_EMAIL || "";
+  const from = getResendFromEmail();
   if (!apiKey || !from) return NextResponse.json({ error: "Configure RESEND_API_KEY e RESEND_FROM_EMAIL." }, { status: 503 });
   const body = await request.json().catch(() => ({}));
   const subject = String(body.subject || "").trim().slice(0, 160);

@@ -153,7 +153,7 @@ export default function AchievementsCenter({ user }: { user: any }) {
       : tier === "bronze"
       ? { a: "#f6c69a", b: "#b96d38", c: "#60351f" }
       : { a: "#ffe69a", b: "#e5a92e", c: "#6b430d" };
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1350" viewBox="0 0 1200 1350">
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1450" viewBox="0 0 1200 1450">
 <defs>
  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101522"/><stop offset=".55" stop-color="#1c2434"/><stop offset="1" stop-color="#101522"/></linearGradient>
  <radialGradient id="glow"><stop stop-color="${palette.b}" stop-opacity=".32"/><stop offset="1" stop-color="${palette.b}" stop-opacity="0"/></radialGradient>
@@ -189,7 +189,12 @@ ${avatarMarkup}
 <text x="600" y="1150" fill="#9faabd" font-family="Arial,sans-serif" font-size="20" font-weight="700" letter-spacing="3" text-anchor="middle">CONQUISTADO EM ${xml(date).toUpperCase()}</text>
 <rect x="230" y="1190" width="740" height="70" rx="18" fill="#ffffff" fill-opacity=".055" stroke="#ffffff" stroke-opacity=".12"/>
 <text x="600" y="1234" fill="#f4c542" font-family="Arial,sans-serif" font-size="22" font-weight="800" text-anchor="middle">SUA EVOLUÇÃO MERECE SER RECONHECIDA</text>
-<text x="600" y="1310" fill="#8e99ad" font-family="Arial,sans-serif" font-size="19" letter-spacing="2" text-anchor="middle">TUBEXAI.COM.BR</text>
+<text x="600" y="1300" fill="#aab4c5" font-family="Arial,sans-serif" font-size="17" font-weight="700" letter-spacing="3" text-anchor="middle">COMPARTILHE SUA CONQUISTA</text>
+<circle cx="480" cy="1355" r="27" fill="#1877f2"/><text x="480" y="1366" fill="#ffffff" font-family="Arial,sans-serif" font-size="37" font-weight="900" text-anchor="middle">f</text>
+<circle cx="560" cy="1355" r="27" fill="#ffffff"/><text x="560" y="1364" fill="#11151c" font-family="Arial,sans-serif" font-size="25" font-weight="900" text-anchor="middle">X</text>
+<rect x="613" y="1328" width="54" height="54" rx="8" fill="#0a66c2"/><text x="640" y="1365" fill="#ffffff" font-family="Arial,sans-serif" font-size="25" font-weight="900" text-anchor="middle">in</text>
+<rect x="693" y="1337" width="58" height="38" rx="11" fill="#ff173d"/><path d="M716 1345l20 11-20 11z" fill="#fff"/>
+<text x="600" y="1420" fill="#8e99ad" font-family="Arial,sans-serif" font-size="19" letter-spacing="2" text-anchor="middle">TUBEXAI.COM.BR</text>
 </svg>`;
     const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -203,6 +208,14 @@ ${avatarMarkup}
       if (navigator.share) await navigator.share({ title: "Minha conquista TubeX", text: message, url: "https://tubexai.com.br" });
       else { await navigator.clipboard.writeText(message); setNotice("Texto da conquista copiado para compartilhar!"); }
     } catch (err: any) { if (err?.name !== "AbortError") setError("Não foi possível abrir o compartilhamento neste navegador."); }
+  }
+
+  function socialShareUrl(network: "facebook" | "x" | "linkedin") {
+    const shareUrl = encodeURIComponent("https://tubexai.com.br/dashboard");
+    const text = encodeURIComponent(`Conquista desbloqueada no TubeX! ${data?.profile?.channel_title || "Meu canal"}: ${featuredAchievement?.title || "nova conquista"}.`);
+    if (network === "facebook") return `https://www.facebook.com/sharer/sharer.php?u=${shareUrl}`;
+    if (network === "x") return `https://twitter.com/intent/tweet?text=${text}&url=${shareUrl}`;
+    return `https://www.linkedin.com/sharing/share-offsite/?url=${shareUrl}`;
   }
 
   async function saveGoal(event: React.FormEvent) {
@@ -262,6 +275,7 @@ ${avatarMarkup}
             <button onClick={shareAchievementCard} className="tx-btn"><RefreshCw size={15}/> Compartilhar</button>
             <button onClick={sendTestAchievementEmail} disabled={sendingTestEmail} className="tx-btn disabled:opacity-50"><Mail size={15} className={sendingTestEmail ? "animate-pulse" : ""}/>{sendingTestEmail ? "Enviando..." : "Enviar conquista por e-mail"}</button>
           </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs"><span className="mr-1 text-[var(--tx-muted)]">Compartilhar em:</span><a href={socialShareUrl("facebook")} target="_blank" rel="noreferrer noopener" aria-label="Compartilhar no Facebook" className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tx-border)] px-2.5 py-1.5 font-bold hover:bg-[var(--tx-surface-2)]"><span className="grid h-5 w-5 place-items-center rounded-full bg-[#1877f2] text-sm text-white">f</span>Facebook</a><a href={socialShareUrl("x")} target="_blank" rel="noreferrer noopener" aria-label="Compartilhar no X" className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tx-border)] px-2.5 py-1.5 font-bold hover:bg-[var(--tx-surface-2)]"><span className="grid h-5 w-5 place-items-center rounded-full bg-black text-[10px] text-white dark:bg-white dark:text-black">X</span>X</a><a href={socialShareUrl("linkedin")} target="_blank" rel="noreferrer noopener" aria-label="Compartilhar no LinkedIn" className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tx-border)] px-2.5 py-1.5 font-bold hover:bg-[var(--tx-surface-2)]"><span className="grid h-5 w-5 place-items-center rounded bg-[#0a66c2] text-[10px] text-white">in</span>LinkedIn</a></div>
           <p className="mt-3 text-xs text-[var(--tx-muted)]">O e-mail de demonstração será enviado para o endereço cadastrado na sua conta TubeX.</p>
         </div>
         <div className="mx-auto w-full max-w-[390px] overflow-hidden rounded-[28px] border border-amber-300/30 bg-[radial-gradient(circle_at_50%_30%,#39445a_0%,#1b2231_42%,#101522_100%)] p-6 text-center text-white shadow-2xl">

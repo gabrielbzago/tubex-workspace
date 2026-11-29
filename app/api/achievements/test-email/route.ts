@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
 import { isTubeXOwner } from "@/lib/tubex-owner";
 import { buildAchievementEmail } from "@/lib/achievement-email";
+import { getResendFromEmail } from "@/lib/resend-config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,12 +20,12 @@ export async function POST(request: Request) {
   if (!email) return NextResponse.json({ error: "account_email_not_found" }, { status: 400 });
 
   const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.RESEND_FROM_EMAIL;
+  const from = getResendFromEmail();
   if (!apiKey || !from) return NextResponse.json({ error: "resend_not_configured" }, { status: 503 });
 
   const { data: profile, error: profileError } = await supabaseAdmin
     .from("creator_channel_profiles")
-    .select("channel_title,subscriber_count,total_views")
+    .select("channel_title,channel_thumbnail,subscriber_count,total_views")
     .eq("user_id", user.id)
     .maybeSingle();
   if (profileError) return NextResponse.json({ error: "profile_read_failed" }, { status: 500 });
@@ -59,6 +60,7 @@ export async function POST(request: Request) {
     description: achievement?.description || "Você alcançou um novo marco.",
     channel: profile?.channel_title || (ownerTest ? "Canal de demonstração" : "Seu canal"),
     value: sample.achieved_value || 0,
+    channelLogo: profile?.channel_thumbnail,
   });
 
   const response = await fetch("https://api.resend.com/emails", {

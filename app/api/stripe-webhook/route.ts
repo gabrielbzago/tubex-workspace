@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import { NextResponse } from "next/server";
+import { getResendFromEmail } from "@/lib/resend-config";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { findCreditPack } from "@/lib/tubex-ai-packs";
 
@@ -13,7 +14,7 @@ function getStripe() {
 
 async function sendCancellationCompletionEmail(to: string, name: string | null, periodEnd: string | null) {
   const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.RESEND_FROM_EMAIL;
+  const from = getResendFromEmail();
   if (!apiKey || !from || !to) {
     console.warn("[TubeX] E-mail final de cancelamento não enviado: variáveis Resend ausentes.");
     return;

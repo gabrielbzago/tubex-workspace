@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { getResendFromEmail } from "@/lib/resend-config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,7 +13,7 @@ export async function GET(request: Request) {
   }
 
   const apiKey = process.env.RESEND_API_KEY || "";
-  const from = process.env.RESEND_FROM_EMAIL || "";
+  const from = getResendFromEmail();
   if (!apiKey || !from) {
     return NextResponse.json({ success: false, error: "resend_environment_missing" }, { status: 500 });
   }

@@ -3,6 +3,7 @@ import Stripe from "stripe";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
 import { isTubeXOwner } from "@/lib/tubex-owner";
+import { getResendFromEmail } from "@/lib/resend-config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,7 +35,7 @@ function escapeHtml(value: unknown) {
 
 async function sendEmail(to: string, subject: string, html: string) {
   const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.RESEND_FROM_EMAIL;
+  const from = getResendFromEmail();
   if (!apiKey || !from || !to) {
     console.warn("[TubeX cancellations] E-mail não enviado: configure RESEND_API_KEY, RESEND_FROM_EMAIL e destinatário.");
     return false;

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
 import { buildAchievementEmail } from "@/lib/achievement-email";
+import { getResendFromEmail } from "@/lib/resend-config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -222,7 +223,7 @@ export async function POST(request: Request) {
 
     const immediate = newlyUnlocked;
     const resendKey = process.env.RESEND_API_KEY || "";
-    const from = process.env.RESEND_FROM_EMAIL || "";
+    const from = getResendFromEmail();
     if (immediate.length && preferences?.email_enabled !== false && preferences?.important_email_enabled !== false && resendKey && from) {
       for (const item of immediate) {
         try {
@@ -232,7 +233,7 @@ export async function POST(request: Request) {
             body: JSON.stringify({
               from, to: [user.email],
               subject: `Sua conquista TubeX: ${item.title} 🏆`,
-              html: buildAchievementEmail({ title: item.title, description: item.description, channel: profile.channel_title || "Seu canal", value: metricMap[item.metric] || item.threshold }),
+              html: buildAchievementEmail({ title: item.title, description: item.description, channel: profile.channel_title || "Seu canal", value: metricMap[item.metric] || item.threshold, channelLogo: profile.channel_thumbnail }),
             }),
           });
           const result = await response.json().catch(() => ({}));
