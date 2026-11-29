@@ -37,6 +37,25 @@ const tierPalette: Record<string, { main: string; soft: string; glow: string; la
   platinum: { main: "#67D7F5", soft: "rgba(103,215,245,.13)", glow: "rgba(103,215,245,.25)", label: "Platina" },
 };
 
+type SocialBrand = "facebook" | "instagram" | "tiktok";
+function BrandSocialIcon({ brand, size = 16 }: { brand: SocialBrand; size?: number }) {
+  if (brand === "facebook") return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073c0 6.019 4.388 11.004 10.125 11.854v-8.385H7.078v-3.47h3.047V9.427c0-3.026 1.792-4.7 4.533-4.7 1.312 0 2.686.236 2.686.236v2.953h-1.513c-1.49 0-1.954.93-1.954 1.885v2.263h3.328l-.532 3.47h-2.796v8.385C19.612 23.077 24 18.092 24 12.073z"/></svg>;
+  if (brand === "instagram") return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5" stroke="currentColor" strokeWidth="2.4"/><circle cx="12" cy="12" r="4.2" stroke="currentColor" strokeWidth="2.4"/><circle cx="18" cy="6.5" r="1.4" fill="currentColor"/></svg>;
+  return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.59 6.69a4.83 4.83 0 0 1-4.25-4.7V1h-3.77v15.3a2.9 2.9 0 1 1-2.9-2.9c.3 0 .6.05.88.14v-3.85a6.8 6.8 0 1 0 5.79 6.72V8.6a8.5 8.5 0 0 0 4.98 1.6V6.42c-.25.02-.49.01-.73-.03z"/></svg>;
+}
+
+async function localImageDataUrl(path: string) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error("Não foi possível carregar o logo do TubeX.");
+  const blob = await response.blob();
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Logo inválido."));
+    reader.onerror = () => reject(new Error("Não foi possível ler o logo do TubeX."));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export default function AchievementsCenter({ user }: { user: any }) {
   const [data, setData] = useState<Payload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -131,7 +150,7 @@ export default function AchievementsCenter({ user }: { user: any }) {
     finally { setSendingTestEmail(false); }
   }
 
-  function downloadAchievementCard() {
+  async function downloadAchievementCard() {
     if (!featuredAchievement || !data?.profile) return;
     const xml = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" }[char] || char));
     const title = xml(featuredAchievement.title);
@@ -153,21 +172,27 @@ export default function AchievementsCenter({ user }: { user: any }) {
       : tier === "bronze"
       ? { a: "#f6c69a", b: "#b96d38", c: "#60351f" }
       : { a: "#ffe69a", b: "#e5a92e", c: "#6b430d" };
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1450" viewBox="0 0 1200 1450">
+    const tubexLogo = await localImageDataUrl("/logo.png").catch(() => "");
+    const officialLogo = tubexLogo
+      ? `<image href="${tubexLogo}" x="91" y="66" width="260" height="64" preserveAspectRatio="xMinYMid meet"/>`
+      : `<text x="100" y="107" fill="#ffffff" font-family="Arial,sans-serif" font-size="32" font-weight="900">Tube<tspan fill="#f4c542">X</tspan></text>`;
+    const socialMarks = `<circle cx="480" cy="1355" r="28" fill="#1877f2"/><g transform="translate(468 1343)"><path d="M15.1 21v-8.2h2.8l.4-3.2h-3.2v-2c0-.9.3-1.6 1.6-1.6h1.7V3.1c-.3 0-1.3-.1-2.5-.1-2.5 0-4.2 1.5-4.2 4.3v2.4H9v3.2h2.8V21h3.3z" fill="#fff"/></g><circle cx="560" cy="1355" r="28" fill="url(#instagramGradient)"/><rect x="544" y="1339" width="32" height="32" rx="9" fill="none" stroke="#fff" stroke-width="3.5"/><circle cx="560" cy="1355" r="7" fill="none" stroke="#fff" stroke-width="3.5"/><circle cx="570" cy="1345" r="2.2" fill="#fff"/><circle cx="640" cy="1355" r="28" fill="#090a0d"/><path d="M14 3v10.7a3.5 3.5 0 1 1-3.5-3.5c.4 0 .8.1 1.2.2V7.3a7.2 7.2 0 1 0 5.7 7.1V9.2c1.4 1 3.1 1.6 5 1.7V7.5c-2.6-.2-4.7-2.1-5.1-4.5z" transform="translate(628 1343) translate(1 0)" fill="#25f4ee"/><path d="M14 3v10.7a3.5 3.5 0 1 1-3.5-3.5c.4 0 .8.1 1.2.2V7.3a7.2 7.2 0 1 0 5.7 7.1V9.2c1.4 1 3.1 1.6 5 1.7V7.5c-2.6-.2-4.7-2.1-5.1-4.5z" transform="translate(628 1343) translate(-1 0)" fill="#fe2c55"/><path d="M14 3v10.7a3.5 3.5 0 1 1-3.5-3.5c.4 0 .8.1 1.2.2V7.3a7.2 7.2 0 1 0 5.7 7.1V9.2c1.4 1 3.1 1.6 5 1.7V7.5c-2.6-.2-4.7-2.1-5.1-4.5z" transform="translate(628 1343)" fill="#fff"/>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1480" viewBox="0 0 1200 1480">
 <defs>
  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101522"/><stop offset=".55" stop-color="#1c2434"/><stop offset="1" stop-color="#101522"/></linearGradient>
  <radialGradient id="glow"><stop stop-color="${palette.b}" stop-opacity=".32"/><stop offset="1" stop-color="${palette.b}" stop-opacity="0"/></radialGradient>
  <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="${palette.a}"/><stop offset=".5" stop-color="${palette.b}"/><stop offset="1" stop-color="${palette.c}"/></linearGradient>
  <linearGradient id="goldText"><stop stop-color="#fff0b6"/><stop offset="1" stop-color="${palette.b}"/></linearGradient>
+ <linearGradient id="premiumFrame" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff1b8"/><stop offset=".22" stop-color="#c99029"/><stop offset=".48" stop-color="#fff0b0"/><stop offset=".73" stop-color="#8b5b16"/><stop offset="1" stop-color="#f7d777"/></linearGradient>
+ <linearGradient id="instagramGradient" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#feda75"/><stop offset=".5" stop-color="#d62976"/><stop offset="1" stop-color="#4f5bd5"/></linearGradient>
  <clipPath id="avatarClip"><circle cx="600" cy="455" r="170"/></clipPath>
  <filter id="shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="18"/></filter>
 </defs>
-<rect width="1200" height="1350" rx="58" fill="url(#bg)"/>
+<rect width="1200" height="1480" rx="58" fill="url(#bg)"/>
 <circle cx="600" cy="360" r="430" fill="url(#glow)"/>
 <path d="M58 170H1142" stroke="#ffffff" stroke-opacity=".12"/>
 <rect x="72" y="58" width="1056" height="78" rx="22" fill="#ffffff" fill-opacity=".055" stroke="#ffffff" stroke-opacity=".1"/>
-<rect x="96" y="78" width="38" height="38" rx="11" fill="#f4c542"/><text x="115" y="105" fill="#151923" font-family="Arial,sans-serif" font-size="19" font-weight="900" text-anchor="middle">TX</text>
-<text x="152" y="107" fill="#ffffff" font-family="Arial,sans-serif" font-size="32" font-weight="900">Tube<tspan fill="#f4c542">X</tspan></text>
+${officialLogo}
 <text x="1100" y="105" fill="#b9c1d2" font-family="Arial,sans-serif" font-size="17" font-weight="700" text-anchor="end">CREATOR ACHIEVEMENTS</text>
 <text x="600" y="235" fill="#cbd2df" font-family="Arial,sans-serif" font-size="24" font-weight="700" letter-spacing="6" text-anchor="middle">CONQUISTA DESBLOQUEADA</text>
 <circle cx="600" cy="440" r="235" fill="${palette.b}" opacity=".16" filter="url(#shadow)"/>
@@ -190,15 +215,14 @@ ${avatarMarkup}
 <rect x="230" y="1190" width="740" height="70" rx="18" fill="#ffffff" fill-opacity=".055" stroke="#ffffff" stroke-opacity=".12"/>
 <text x="600" y="1234" fill="#f4c542" font-family="Arial,sans-serif" font-size="22" font-weight="800" text-anchor="middle">SUA EVOLUÇÃO MERECE SER RECONHECIDA</text>
 <text x="600" y="1300" fill="#aab4c5" font-family="Arial,sans-serif" font-size="17" font-weight="700" letter-spacing="3" text-anchor="middle">COMPARTILHE SUA CONQUISTA</text>
-<circle cx="480" cy="1355" r="27" fill="#1877f2"/><text x="480" y="1366" fill="#ffffff" font-family="Arial,sans-serif" font-size="37" font-weight="900" text-anchor="middle">f</text>
-<circle cx="560" cy="1355" r="27" fill="#ffffff"/><text x="560" y="1364" fill="#11151c" font-family="Arial,sans-serif" font-size="25" font-weight="900" text-anchor="middle">X</text>
-<rect x="613" y="1328" width="54" height="54" rx="8" fill="#0a66c2"/><text x="640" y="1365" fill="#ffffff" font-family="Arial,sans-serif" font-size="25" font-weight="900" text-anchor="middle">in</text>
-<rect x="693" y="1337" width="58" height="38" rx="11" fill="#ff173d"/><path d="M716 1345l20 11-20 11z" fill="#fff"/>
+${socialMarks}
 <text x="600" y="1420" fill="#8e99ad" font-family="Arial,sans-serif" font-size="19" letter-spacing="2" text-anchor="middle">TUBEXAI.COM.BR</text>
+<rect x="12" y="12" width="1176" height="1456" rx="58" fill="none" stroke="url(#premiumFrame)" stroke-width="12"/>
+<rect x="30" y="30" width="1140" height="1420" rx="45" fill="none" stroke="#fff3c4" stroke-opacity=".24" stroke-width="2"/>
 </svg>`;
     const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
-    const link = document.createElement("a"); link.href = url; link.download = "tubex-conquista-premium.svg"; link.click(); URL.revokeObjectURL(url);
+    const link = document.createElement("a"); link.href = url; link.download = "tubex-conquista-premium.svg"; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
   async function shareAchievementCard() {
@@ -210,12 +234,11 @@ ${avatarMarkup}
     } catch (err: any) { if (err?.name !== "AbortError") setError("Não foi possível abrir o compartilhamento neste navegador."); }
   }
 
-  function socialShareUrl(network: "facebook" | "x" | "linkedin") {
+  function socialShareUrl(network: SocialBrand) {
     const shareUrl = encodeURIComponent("https://tubexai.com.br/dashboard");
-    const text = encodeURIComponent(`Conquista desbloqueada no TubeX! ${data?.profile?.channel_title || "Meu canal"}: ${featuredAchievement?.title || "nova conquista"}.`);
     if (network === "facebook") return `https://www.facebook.com/sharer/sharer.php?u=${shareUrl}`;
-    if (network === "x") return `https://twitter.com/intent/tweet?text=${text}&url=${shareUrl}`;
-    return `https://www.linkedin.com/sharing/share-offsite/?url=${shareUrl}`;
+    if (network === "instagram") return "https://www.instagram.com/";
+    return "https://www.tiktok.com/upload?lang=pt-BR";
   }
 
   async function saveGoal(event: React.FormEvent) {
@@ -275,11 +298,11 @@ ${avatarMarkup}
             <button onClick={shareAchievementCard} className="tx-btn"><RefreshCw size={15}/> Compartilhar</button>
             <button onClick={sendTestAchievementEmail} disabled={sendingTestEmail} className="tx-btn disabled:opacity-50"><Mail size={15} className={sendingTestEmail ? "animate-pulse" : ""}/>{sendingTestEmail ? "Enviando..." : "Enviar conquista por e-mail"}</button>
           </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs"><span className="mr-1 text-[var(--tx-muted)]">Compartilhar em:</span><a href={socialShareUrl("facebook")} target="_blank" rel="noreferrer noopener" aria-label="Compartilhar no Facebook" className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tx-border)] px-2.5 py-1.5 font-bold hover:bg-[var(--tx-surface-2)]"><span className="grid h-5 w-5 place-items-center rounded-full bg-[#1877f2] text-sm text-white">f</span>Facebook</a><a href={socialShareUrl("x")} target="_blank" rel="noreferrer noopener" aria-label="Compartilhar no X" className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tx-border)] px-2.5 py-1.5 font-bold hover:bg-[var(--tx-surface-2)]"><span className="grid h-5 w-5 place-items-center rounded-full bg-black text-[10px] text-white dark:bg-white dark:text-black">X</span>X</a><a href={socialShareUrl("linkedin")} target="_blank" rel="noreferrer noopener" aria-label="Compartilhar no LinkedIn" className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tx-border)] px-2.5 py-1.5 font-bold hover:bg-[var(--tx-surface-2)]"><span className="grid h-5 w-5 place-items-center rounded bg-[#0a66c2] text-[10px] text-white">in</span>LinkedIn</a></div>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs"><span className="mr-1 text-[var(--tx-muted)]">Compartilhar em:</span><a href={socialShareUrl("facebook")} target="_blank" rel="noreferrer noopener" aria-label="Compartilhar no Facebook" className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tx-border)] px-2.5 py-1.5 font-bold hover:bg-[var(--tx-surface-2)]"><span className="grid h-6 w-6 place-items-center rounded-full bg-[#1877f2] text-white"><BrandSocialIcon brand="facebook" size={15}/></span>Facebook</a><a href={socialShareUrl("instagram")} target="_blank" rel="noreferrer noopener" aria-label="Abrir Instagram para compartilhar" className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tx-border)] px-2.5 py-1.5 font-bold hover:bg-[var(--tx-surface-2)]"><span className="grid h-6 w-6 place-items-center rounded-full bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] text-white"><BrandSocialIcon brand="instagram" size={15}/></span>Instagram</a><a href={socialShareUrl("tiktok")} target="_blank" rel="noreferrer noopener" aria-label="Abrir TikTok para compartilhar" className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tx-border)] px-2.5 py-1.5 font-bold hover:bg-[var(--tx-surface-2)]"><span className="grid h-6 w-6 place-items-center rounded-full bg-black text-white"><BrandSocialIcon brand="tiktok" size={15}/></span>TikTok</a><span className="w-full text-[10px] text-[var(--tx-muted)]">Para Instagram e TikTok, baixe o card e publique no aplicativo.</span></div>
           <p className="mt-3 text-xs text-[var(--tx-muted)]">O e-mail de demonstração será enviado para o endereço cadastrado na sua conta TubeX.</p>
         </div>
-        <div className="mx-auto w-full max-w-[390px] overflow-hidden rounded-[28px] border border-amber-300/30 bg-[radial-gradient(circle_at_50%_30%,#39445a_0%,#1b2231_42%,#101522_100%)] p-6 text-center text-white shadow-2xl">
-          <div className="flex items-center justify-between border-b border-white/10 pb-4"><div className="flex items-center gap-2 text-lg font-black"><span className="grid h-8 w-8 place-items-center rounded-lg bg-[#f4c542] text-sm text-[#171923]">TX</span> Tube<span className="text-[#f4c542]">X</span></div><span className="text-[9px] font-bold tracking-widest text-slate-400">CREATOR ACHIEVEMENTS</span></div>
+        <div className="mx-auto w-full max-w-[390px] overflow-hidden rounded-[28px] border-[3px] border-[#d7b45a] bg-[radial-gradient(circle_at_50%_30%,#39445a_0%,#1b2231_42%,#101522_100%)] p-6 text-center text-white shadow-[0_24px_70px_rgba(0,0,0,.5)] ring-1 ring-[#fff0ba]/50">
+          <div className="flex items-center justify-between border-b border-white/10 pb-4"><img src="/logo.png" alt="TubeX" className="h-9 w-auto max-w-[145px] object-contain"/><span className="text-[9px] font-bold tracking-widest text-slate-400">CREATOR ACHIEVEMENTS</span></div>
           <p className="mt-6 text-[10px] font-extrabold tracking-[.22em] text-[#f4c542]">CONQUISTA DESBLOQUEADA</p>
           <div className="relative mx-auto mt-5 grid h-44 w-44 place-items-center rounded-full border-[8px] border-amber-300 bg-[#202b3d] shadow-[0_0_55px_rgba(244,197,66,.25)]">{data.profile.channel_thumbnail ? <img src={data.profile.channel_thumbnail} alt="Logo do canal" className="h-full w-full rounded-full object-cover"/> : <span className="text-6xl font-black text-amber-300">{(data.profile.channel_title || "C").slice(0,1)}</span>}</div>
           <div className="mx-auto -mt-1 grid h-14 w-14 place-items-center rounded-full border-4 border-amber-300 bg-[#151c2a] text-amber-300 shadow-lg"><Award size={31}/></div>
