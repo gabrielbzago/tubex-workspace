@@ -10,13 +10,13 @@ type Status = "active" | "at_risk" | "inactive" | "canceled";
 type Tier = "hot" | "warm" | "cold";
 type Account = {
   id: string; name: string; email: string; plan: string; billingStatus: string; status: Status; statusReasons: string[];
-  isSubscriber: boolean; currentSubscriber: boolean; formerSubscriber: boolean; linkedEmails: number;
-  createdAt: string | null; subscribedAt: string | null; canceledAt: string | null; cancelReason: string | null;
+  isSubscriber: boolean; isOwner?: boolean; currentSubscriber: boolean; formerSubscriber: boolean; linkedEmails: number;
+  createdAt: string | null; subscribedAt: string | null; canceledAt: string | null; cancellationRequestedAt?: string | null; cancellationStatus?: string | null; cancelReason: string | null;
   cancelCode: string | null; cancelLabel: string | null; cancelComment: string | null;
   quotaHits: number; quotaHits30: number; lastQuotaAt: string | null; quotaFeatures: { name: string; count: number }[];
   upgradeClicks: number; checkoutStarts: number; paymentFailures: number;
   propensity: number; propensityTier: Tier | null; propensityFactors: { label: string; points: number }[];
-  subscribeDrivers: { quotaHitsBefore: number; topModules: { name: string; count: number }[] };
+  subscribeDrivers: { quotaHitsBefore: number; actionsBefore?: number; activeDaysBefore?: number; firstUseAt?: string | null; lastUseAt?: string | null; daysFromSignupToSubscribe?: number | null; topModules: { name: string; count: number }[] };
   daysSinceActivity: number | null; hoursSinceActivity: number | null;
   firstLoginAt: string | null; lastLoginAt: string | null; lastActivityAt: string | null; lastResource: string | null;
   loginCount: number; returned: boolean; returnCount: number; activeDays: number; activeDays30: number; searchCount: number;
@@ -48,18 +48,18 @@ const STATUS: Record<Status, { label: string; color: string; Icon: any; meaning:
     meaning: "Já foi assinante e não tem assinatura válida hoje.", rule: "Evento de cancelamento do Stripe, ou status canceled/inactive em uma conta que já teve assinatura." },
 };
 const TIER: Record<Tier, { label: string; color: string; Icon: any; rule: string }> = {
-  hot: { label: "Quente", color: "#F97316", Icon: Flame, rule: "Pontuação 60 a 100. Chame agora: oferta, cupom ou contato direto." },
-  warm: { label: "Morno", color: "#EAB308", Icon: TrendingUp, rule: "Pontuação 30 a 59. Mostra interesse; vale nutrir com avisos de upgrade." },
-  cold: { label: "Frio", color: "#38BDF8", Icon: Moon, rule: "Pontuação abaixo de 30. Pouco sinal de compra por enquanto." },
+  hot: { label: "Quente", color: "#F97316", Icon: Flame, rule: "50 a 100: uso recente/frequente e/ou sinais de compra fortes." },
+  warm: { label: "Morno", color: "#EAB308", Icon: TrendingUp, rule: "25 a 49: algum uso recente ou intenção de compra identificada." },
+  cold: { label: "Frio", color: "#38BDF8", Icon: Moon, rule: "Abaixo de 25: sem uso recente relevante e poucos sinais de compra." },
 };
 const SCORE_RULES: [string, string][] = [
   ["Bateu o limite do plano nos últimos 30 dias", "+25 (1 ou 2 vezes) · +35 (3 ou mais)"],
   ["Abriu o checkout e não concluiu (30 dias)", "+25 (ou +10 se foi há mais tempo)"],
   ["Clicou em assinar ou no aviso de upgrade (30 dias)", "+15"],
   ["Viu a página de planos ou o aviso de upgrade (30 dias)", "+5"],
-  ["Dias ativos nos últimos 30", "+15 (5 ou mais) · +8 (2 a 4)"],
-  ["30 ou mais ações nos últimos 30 dias", "+10"],
-  ["Usou nos últimos 7 dias", "+5"],
+  ["Dias ativos nos últimos 30", "+10 (2 a 4) · +15 (5 a 9) · +20 (10 ou mais)"],
+  ["Ações nos últimos 30 dias", "+10 (30+) · +15 (100+) · +20 (300+) · +25 (1.000+)"],
+  ["Atividade nas últimas 24 horas", "+20 · uso na semana +10"],
   ["Já foi assinante", "+5"],
   ["Sem uso há mais de 30 dias", "−20"],
 ];
@@ -142,7 +142,7 @@ function TierPill({ tier, score }: { tier: Tier | null; score: number }) {
   return <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><span className="h-2 w-2 rounded-full" style={{ background: t.color }}/><b>{t.label}</b><span className="tabular-nums text-[var(--tx-muted)]">{score}/100</span></span>;
 }
 
-export default function AdminSubscriberBehavior({ segment = "subscribers" }: { segment?: "subscribers" | "free" }) {
+export default function AdminSubscriberBehavior({ segment = "subscribers", selectedAccountKey }: { segment?: "subscribers" | "free"; selectedAccountKey?: string }) {
   const isFree = segment === "free";
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
@@ -169,6 +169,14 @@ export default function AdminSubscriberBehavior({ segment = "subscribers" }: { s
     finally { setLoading(false); }
   }
   useEffect(() => { setFilter("all"); setSelectedId(null); void load(); }, [segment]);
+  useEffect(() => {
+    if (!selectedAccountKey || !accounts.length) return;
+    const target = selectedAccountKey.toLowerCase();
+    const account = accounts.find((row) => row.id.toLowerCase() === target || row.email.toLowerCase() === target);
+    if (!account) return;
+    setSelectedId(account.id);
+    requestAnimationFrame(() => document.getElementById("admin-subscriber-detail")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }, [selectedAccountKey, accounts]);
 
   const now = Date.now();
   const stats = useMemo(() => {
@@ -234,7 +242,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers" }: { s
     </header>
 
     <div className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-4 py-3 text-xs leading-5 text-[var(--tx-muted)]">
-      <b className="text-[var(--tx-text)]">Dois indicadores diferentes:</b> Status (Ativo, Em risco ou Inativo) mede uso recente do produto. Chance de assinar (Quente, Morno ou Frio) estima intenção de compra. Portanto, uma conta pode estar <b>Ativa e Fria</b>: usa o TubeX, mas ainda não demonstrou sinais fortes de compra. A coluna Último uso mostra o tempo decorrido e a data/hora exata, no fuso local do navegador.
+      <b className="text-[var(--tx-text)]">Dois indicadores:</b> Status (Ativo, Em risco ou Inativo) mede recência do uso. Temperatura (Quente, Morno ou Frio) combina recência, frequência e sinais de compra; uso recorrente agora aquece a conta mesmo sem clique em assinar. A coluna Último uso mostra data e hora exatas.
     </div>
     {error && <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-500">{error}</div>}
 
@@ -249,7 +257,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers" }: { s
         </div>; })}
       </div>
       {isFree && <div className="mt-4 rounded-xl border border-[var(--tx-border)] p-4">
-        <h3 className="flex items-center gap-2 text-sm font-black"><Gauge size={15}/> Probabilidade de assinar (0 a 100)</h3>
+        <h3 className="flex items-center gap-2 text-sm font-black"><Gauge size={15}/> Temperatura e sinais de conversão (0 a 100)</h3>
         <div className="mt-3 grid gap-x-6 gap-y-1.5 text-[11px] md:grid-cols-2">{SCORE_RULES.map(([rule, points]) => <div key={rule} className="flex justify-between gap-3 border-b border-[var(--tx-border)] py-1 last:border-0"><span className="text-[var(--tx-muted)]">{rule}</span><b className="whitespace-nowrap tabular-nums">{points}</b></div>)}</div>
         <div className="mt-3 grid gap-2 sm:grid-cols-3">{(Object.keys(TIER) as Tier[]).map((key) => <div key={key} className="flex items-start gap-2 text-[11px]"><span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: TIER[key].color }}/><span><b>{TIER[key].label}:</b> <span className="text-[var(--tx-muted)]">{TIER[key].rule}</span></span></div>)}</div>
       </div>}
@@ -272,7 +280,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers" }: { s
 
       <div className="grid gap-3 lg:grid-cols-3">
         {isFree ? <>
-          <Donut title="Probabilidade de assinar" subtitle="Pontuação por sinais de compra: limite, checkout, cliques em assinar e frequência." slices={tierSlices} centerLabel="contas" onSelect={toggle} selected={filter}/>
+          <Donut title="Temperatura das contas" subtitle="Combina uso recente/frequente com limites, checkouts e cliques em assinar. Não é uma previsão garantida de compra." slices={tierSlices} centerLabel="contas" onSelect={toggle} selected={filter}/>
           <Donut title="Engajamento das contas free" subtitle="Status calculado pela frequência e pela data do último uso." slices={statusSlices} centerLabel="contas" onSelect={toggle} selected={filter}/>
           <section className="tx-surface rounded-2xl p-5">
             <h3 className="text-sm font-black">Limites e intenção de compra</h3>
@@ -294,8 +302,8 @@ export default function AdminSubscriberBehavior({ segment = "subscribers" }: { s
       <div className="grid gap-3 lg:grid-cols-2">
         {isFree ? <>
           <section className="tx-surface rounded-2xl p-5">
-            <h3 className="flex items-center gap-2 text-sm font-black"><Sparkles size={15}/> Mais prováveis de assinar</h3>
-            <p className="mt-1 text-[11px] text-[var(--tx-muted)]">Ordenado pela pontuação. Os sinais mostram por que a conta pontuou.</p>
+            <h3 className="flex items-center gap-2 text-sm font-black"><Sparkles size={15}/> Contas mais aquecidas</h3>
+            <p className="mt-1 text-[11px] text-[var(--tx-muted)]">Ordenado por uso recente/frequente e sinais de compra. A conta pode estar ativa mesmo sem ter clicado em assinar.</p>
             <div className="mt-3 space-y-2">{likely.length ? likely.map((row) => <button key={row.id} onClick={() => setSelectedId(row.id)} className="block w-full rounded-xl border border-[var(--tx-border)] p-3 text-left hover:bg-[var(--tx-surface-2)]">
               <div className="flex items-center justify-between gap-2"><span className="min-w-0 truncate text-xs font-bold">{row.name}</span><TierPill tier={row.propensityTier} score={row.propensity}/></div>
               <div className="mt-2 flex flex-wrap gap-1.5">{row.propensityFactors.filter((f) => f.points > 0).map((f) => <span key={f.label} className="rounded-full bg-[var(--tx-surface-2)] px-2 py-0.5 text-[10px]">{f.label} <b>+{f.points}</b></span>)}</div>
@@ -344,11 +352,11 @@ export default function AdminSubscriberBehavior({ segment = "subscribers" }: { s
           </div>
         </div>
         {visible.length ? <div className="overflow-auto rounded-xl border border-[var(--tx-border)]"><table className="w-full min-w-[1080px] text-left text-xs">
-          <thead className="bg-[var(--tx-surface-2)] text-[var(--tx-muted)]"><tr>{[isFree ? "Usuário" : "Assinante", "Status e motivo", isFree ? "Chance de assinar" : "Plano", "Limite (30d)", "Último uso", "Uso em 30 dias", isFree ? "Intenção" : "Assinatura"].map((label) => <th key={label} className="px-3 py-3 font-bold">{label}</th>)}</tr></thead>
+          <thead className="bg-[var(--tx-surface-2)] text-[var(--tx-muted)]"><tr>{[isFree ? "Usuário" : "Assinante", "Status e motivo", isFree ? "Temperatura" : "Plano", "Limite (30d)", "Último uso", "Uso em 30 dias", isFree ? "Intenção" : "Assinatura"].map((label) => <th key={label} className="px-3 py-3 font-bold">{label}</th>)}</tr></thead>
           <tbody>{visible.map((row) => <tr key={row.id} onClick={() => setSelectedId(selectedId === row.id ? null : row.id)} className={`cursor-pointer border-t border-[var(--tx-border)] align-top hover:bg-[var(--tx-surface-2)] ${selectedId === row.id ? "bg-[var(--tx-surface-2)]" : ""}`}>
             <td className="px-3 py-3"><div className="font-bold">{row.name}</div><div className="mt-1 text-[var(--tx-muted)]">{row.email}{row.linkedEmails > 1 ? ` · ${row.linkedEmails} e-mails ligados` : ""}</div></td>
             <td className="px-3 py-3"><StatusPill status={row.status}/><div className="mt-1.5 max-w-[220px] text-[10px] leading-4 text-[var(--tx-muted)]">{row.statusReasons.join(" · ")}</div></td>
-            <td className="px-3 py-3">{isFree ? <TierPill tier={row.propensityTier} score={row.propensity}/> : <><b>{row.plan.toUpperCase()}</b><div className="mt-1 text-[10px] text-[var(--tx-muted)]">{row.billingStatus}</div></>}</td>
+            <td className="px-3 py-3">{isFree ? <TierPill tier={row.propensityTier} score={row.propensity}/> : <><b>{row.isOwner ? "OWNER" : row.plan.toUpperCase()}</b><div className="mt-1 text-[10px] text-[var(--tx-muted)]">{row.isOwner ? "Conta administrativa" : row.billingStatus}</div></>}</td>
             <td className="px-3 py-3 tabular-nums">{row.quotaHits30 ? <b>{n(row.quotaHits30)}x</b> : <span className="text-[var(--tx-muted)]">—</span>}{row.quotaHits > row.quotaHits30 ? <div className="mt-1 text-[10px] text-[var(--tx-muted)]">{n(row.quotaHits)}x no total</div> : null}</td>
             <td className="whitespace-nowrap px-3 py-3"><span className={row.lastActivityAt ? "font-semibold" : "text-[var(--tx-muted)]"}>{elapsed(row.hoursSinceActivity, row.daysSinceActivity)}</span><div className="mt-1 text-[10px] font-medium text-[var(--tx-muted)]">{row.lastActivityAt ? fmt(row.lastActivityAt) : "Data/hora não registrada"}</div><div className="mt-1 text-[10px] text-[var(--tx-muted)]">{row.lastResource || "—"}</div></td>
             <td className="px-3 py-3"><b className="tabular-nums">{n(row.activeDays30)} dias</b><div className="mt-1 text-[10px] text-[var(--tx-muted)]">{n(row.actions30)} ações · {n(row.searchCount)} pesquisas no total</div></td>
@@ -358,18 +366,18 @@ export default function AdminSubscriberBehavior({ segment = "subscribers" }: { s
       </section>
     </>}
 
-    {selected && <section className="tx-surface rounded-2xl p-5">
+    {selected && <section id="admin-subscriber-detail" className="tx-surface scroll-mt-5 rounded-2xl p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><p className="tx-kicker">DETALHE DA CONTA</p><h2 className="mt-2 text-xl font-black">{selected.name}</h2><p className="text-sm text-[var(--tx-muted)]">{selected.email} · {selected.plan.toUpperCase()} · cobrança {selected.billingStatus}</p></div>
         <div className="flex flex-wrap gap-2 text-xs"><StatusPill status={selected.status}/><span className="rounded-full bg-[var(--tx-surface-2)] px-3 py-1"><Users className="mr-1 inline" size={13}/>{n(selected.loginCount)} logins</span><span className="rounded-full bg-[var(--tx-surface-2)] px-3 py-1"><Activity className="mr-1 inline" size={13}/>{n(selected.activeDays)} dias ativos</span><button onClick={() => setSelectedId(null)} className="rounded-full border border-[var(--tx-border)] px-3 py-1">Fechar</button></div>
       </div>
       <div className="mt-4 grid gap-3 md:grid-cols-2">
         <div className="rounded-xl border border-[var(--tx-border)] p-4"><p className="text-xs font-black">Por que está “{STATUS[selected.status].label}”</p><ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] text-[var(--tx-muted)]">{selected.statusReasons.map((r) => <li key={r}>{r}</li>)}</ul><p className="mt-2 text-[10px] text-[var(--tx-muted)]">Regra: {STATUS[selected.status].rule}</p></div>
-        {!selected.currentSubscriber ? <div className="rounded-xl border border-[var(--tx-border)] p-4"><p className="flex items-center justify-between text-xs font-black"><span>Probabilidade de assinar</span><TierPill tier={selected.propensityTier} score={selected.propensity}/></p><ul className="mt-2 space-y-1 text-[11px]">{selected.propensityFactors.length ? selected.propensityFactors.map((f) => <li key={f.label} className="flex justify-between gap-2"><span className="text-[var(--tx-muted)]">{f.label}</span><b className="tabular-nums">{f.points > 0 ? `+${f.points}` : f.points}</b></li>) : <li className="text-[var(--tx-muted)]">Nenhum sinal de compra registrado.</li>}</ul></div>
-          : <div className="rounded-xl border border-[var(--tx-border)] p-4"><p className="text-xs font-black">O que levou à assinatura</p><p className="mt-2 text-[11px] text-[var(--tx-muted)]">{selected.subscribeDrivers.quotaHitsBefore > 0 ? `Bateu o limite ${selected.subscribeDrivers.quotaHitsBefore}x antes de assinar. ` : "Não bateu limite antes de assinar. "}{selected.subscribeDrivers.topModules.length ? `Recursos mais usados antes: ${selected.subscribeDrivers.topModules.map((m) => `${m.name} (${m.count})`).join(", ")}.` : "Sem uso registrado antes da compra."}</p></div>}
+        {!selected.currentSubscriber ? <div className="rounded-xl border border-[var(--tx-border)] p-4"><p className="flex items-center justify-between text-xs font-black"><span>Temperatura da conta</span><TierPill tier={selected.propensityTier} score={selected.propensity}/></p><ul className="mt-2 space-y-1 text-[11px]">{selected.propensityFactors.length ? selected.propensityFactors.map((f) => <li key={f.label} className="flex justify-between gap-2"><span className="text-[var(--tx-muted)]">{f.label}</span><b className="tabular-nums">{f.points > 0 ? `+${f.points}` : f.points}</b></li>) : <li className="text-[var(--tx-muted)]">Nenhum sinal de atividade ou compra registrado.</li>}</ul></div>
+          : <div className="rounded-xl border border-[var(--tx-border)] p-4"><p className="text-xs font-black">Uso antes da assinatura</p><p className="mt-2 text-[11px] text-[var(--tx-muted)]">{selected.subscribeDrivers.actionsBefore ?? 0} ações em {selected.subscribeDrivers.activeDaysBefore ?? 0} dias ativos{selected.subscribeDrivers.firstUseAt ? ` · de ${fmtDay(selected.subscribeDrivers.firstUseAt)} a ${fmtDay(selected.subscribeDrivers.lastUseAt || null)}` : " · sem uso anterior registrado"}{selected.subscribeDrivers.daysFromSignupToSubscribe !== null && selected.subscribeDrivers.daysFromSignupToSubscribe !== undefined ? ` · assinou ${selected.subscribeDrivers.daysFromSignupToSubscribe} dias após o cadastro` : ""}. {selected.subscribeDrivers.quotaHitsBefore > 0 ? `Atingiu limites ${selected.subscribeDrivers.quotaHitsBefore}x. ` : ""}{selected.subscribeDrivers.topModules.length ? `Mais usados: ${selected.subscribeDrivers.topModules.map((m) => `${m.name} (${m.count})`).join(", ")}.` : ""}</p></div>}
       </div>
       <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{[["Cadastro", selected.createdAt], ["Contratação", selected.subscribedAt], ["Primeiro login", selected.firstLoginAt], ["Último login", selected.lastLoginAt], ["Última atividade", selected.lastActivityAt]].map(([title, value]) => <div key={title} className="rounded-xl bg-[var(--tx-surface-2)] p-3"><p className="text-[10px] font-bold text-[var(--tx-muted)]">{title}</p><p className="mt-1 text-xs font-semibold">{fmt(value as string | null)}</p></div>)}</div>
-      {selected.canceledAt && <p className="mt-3 rounded-xl bg-rose-500/10 p-3 text-xs"><b>Cancelamento:</b> {fmt(selected.canceledAt)} · {selected.cancelLabel || "Motivo não informado"}{selected.cancelComment ? ` · “${selected.cancelComment}”` : ""}</p>}
+      {(selected.canceledAt || selected.cancellationRequestedAt) && <p className="mt-3 rounded-xl bg-rose-500/10 p-3 text-xs"><b>{selected.canceledAt ? "Cancelamento concluído:" : "Cancelamento solicitado:"}</b> {fmt(selected.canceledAt || selected.cancellationRequestedAt || null)}{selected.cancellationRequestedAt && selected.canceledAt ? ` · solicitação em ${fmt(selected.cancellationRequestedAt)}` : ""} · {selected.cancelLabel || "Motivo não informado"}{selected.cancelComment ? ` · “${selected.cancelComment}”` : ""}{selected.cancellationStatus && !selected.canceledAt ? ` · status ${selected.cancellationStatus}` : ""}</p>}
       {selected.quotaFeatures.length > 0 && <p className="mt-3 rounded-xl bg-[var(--tx-surface-2)] p-3 text-xs"><b>Limites atingidos:</b> {selected.quotaFeatures.map((f) => `${f.name} (${f.count}x)`).join(" · ")} · último em {fmt(selected.lastQuotaAt)}</p>}
       <h3 className="mb-3 mt-6 text-sm font-black">Jornada de assinatura e pagamentos</h3>
       <div className="mb-3 grid gap-2 sm:grid-cols-4">{[["Limites atingidos", selected.quotaHits], ["Cliques para assinar", selected.upgradeClicks], ["Checkouts iniciados", selected.checkoutStarts], ["Falhas de pagamento", selected.paymentFailures]].map(([title, value]) => <div key={title} className="rounded-xl bg-[var(--tx-surface-2)] p-3"><p className="text-[10px] font-bold text-[var(--tx-muted)]">{title}</p><p className="mt-1 text-xl font-black tabular-nums">{n(value as number)}</p></div>)}</div>

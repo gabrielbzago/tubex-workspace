@@ -144,11 +144,13 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
   );
 
   let plan = String(session.metadata?.plan || "free").toLowerCase();
+  let subscriptionStartedAt = session.created ? new Date(session.created * 1000).toISOString() : new Date().toISOString();
 
   // Payment Links não carregam necessariamente metadata de plano.
   if (subscriptionId) {
     try {
       const subscription = await getStripe().subscriptions.retrieve(subscriptionId);
+      if (subscription.created) subscriptionStartedAt = new Date(subscription.created * 1000).toISOString();
       const priceId = String(subscription.items.data[0]?.price?.id || "");
       const unitAmount = Number(subscription.items.data[0]?.price?.unit_amount || 0) / 100;
       plan = inferPlan(unitAmount, priceId, plan === "free" ? undefined : plan);
@@ -178,6 +180,7 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
         status: "active",
         stripe_customer_id: customerId || null,
         stripe_subscription_id: subscriptionId || null,
+        subscribed_at: subscriptionStartedAt,
         updated_at: new Date().toISOString(),
       },
       { onConflict: "email" }
@@ -453,6 +456,9 @@ async function handleSubscriptionCanceled(subscription: Stripe.Subscription) {
     .update({
       plan: "free",
       status: "inactive",
+      canceled_at: subscription.ended_at ? new Date(subscription.ended_at * 1000).toISOString() : subscription.canceled_at ? new Date(subscription.canceled_at * 1000).toISOString() : now,
+      cancel_reason: subscription.cancellation_details?.reason || null,
+      cancel_comment: subscription.cancellation_details?.comment || null,
       updated_at: now,
     })
     .eq("stripe_subscription_id", subscriptionId);

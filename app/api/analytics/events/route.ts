@@ -56,7 +56,11 @@ async function resolveIdentity(request: Request): Promise<{ userId: string | nul
   // First accept a Supabase access token (web app session).
   const { data: authData } = await supabaseAdmin.auth.getUser(bearer);
   if (authData.user?.id) {
-    return { userId: authData.user.id, google: null };
+    // tubex_events.user_id / tubex_installations.user_id refer to public.users,
+    // which is not guaranteed to have a row for every Supabase Auth account.
+    const { data: profileRow, error } = await supabaseAdmin
+      .from("users").select("id").eq("id", authData.user.id).maybeSingle();
+    return { userId: !error && profileRow?.id ? String(profileRow.id) : null, google: null };
   }
 
   // The extension uses Chrome Identity. Verify the bearer directly with Google;
@@ -71,10 +75,10 @@ async function resolveIdentity(request: Request): Promise<{ userId: string | nul
       return { userId: null, google: null };
     }
     const email = String(profile.email).trim().toLowerCase();
-    const { data: profileRow } = await supabaseAdmin
+    const { data: profileRow, error: profileError } = await supabaseAdmin
       .from("users").select("id").ilike("email", email).maybeSingle();
     return {
-      userId: profileRow?.id || null,
+      userId: !profileError && profileRow?.id ? String(profileRow.id) : null,
       google: {
         sub: String(profile.sub),
         email,
@@ -118,7 +122,8 @@ export async function POST(request: Request) {
         http_status: Number.isFinite(Number(props.http_status)) ? Math.max(0,Math.min(599,Number(props.http_status))) : undefined,
         plan: cleanText(props.plan,20),
         feature: cleanText(props.feature,50),
-        reason: cleanText(props.reason,60)
+        reason: cleanText(props.reason,60),
+        credits: Number.isFinite(Number(props.credits)) ? Math.max(0,Math.min(10000,Number(props.credits))) : undefined
       };
       return [{
         ...(typeof e?.event_id === "string" && /^[0-9a-f-]{36}$/i.test(e.event_id) ? { id: e.event_id } : {}),

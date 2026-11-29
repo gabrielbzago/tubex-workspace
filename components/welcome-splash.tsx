@@ -9,8 +9,9 @@ export default function WelcomeSplash({ name, userId }: { name: string; userId: 
     try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, "1"); } catch { return; }
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     setPhase("in");
-    const t1 = setTimeout(() => setPhase("out"), reduce ? 900 : 1900);
-    const t2 = setTimeout(() => setPhase("hidden"), reduce ? 1100 : 2500);
+    // A welcome animation must not look like the dashboard is still loading.
+    const t1 = setTimeout(() => setPhase("out"), reduce ? 300 : 650);
+    const t2 = setTimeout(() => setPhase("hidden"), reduce ? 450 : 950);
     return () => { clearTimeout(t1); clearTimeout(t2); };
   }, [userId]);
   if (phase === "hidden") return null;
@@ -22,8 +23,7 @@ export default function WelcomeSplash({ name, userId }: { name: string; userId: 
         <img src="/icon.png" alt="" className="tx-welcome-logo" />
         <p className="tx-welcome-kicker">TubeX Creator Studio</p>
         <h1>{greet}, <span className="tx-gold">{name.split(" ")[0]}</span></h1>
-        <p className="tx-welcome-sub">Preparando seu painel…</p>
-        <div className="tx-welcome-bar"><span /></div>
+        <p className="tx-welcome-sub">Seu espaço está pronto.</p>
       </div>
     </div>
   );

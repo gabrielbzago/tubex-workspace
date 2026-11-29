@@ -22,7 +22,7 @@ type Payload = {
   achievements: Achievement[];
   history: any[];
   goals: any[];
-  preferences: { email_enabled: boolean; weekly_digest_enabled: boolean; important_email_enabled: boolean };
+  preferences: { email_enabled: boolean; weekly_digest_enabled: boolean; important_email_enabled: boolean; marketing_enabled?: boolean };
   points: number;
 };
 
@@ -221,14 +221,15 @@ ${avatarMarkup}
     finally { setSavingGoal(false); }
   }
 
-  async function savePreferences(key: "email_enabled" | "weekly_digest_enabled" | "important_email_enabled", value: boolean) {
+  async function savePreferences(key: "email_enabled" | "weekly_digest_enabled" | "important_email_enabled" | "marketing_enabled", value: boolean) {
     if (!data) return;
     const preferences = { ...data.preferences, [key]: value };
     setData({ ...data, preferences });
     try {
       const headers = await authHeaders();
-      await fetch("/api/achievements", { method: "POST", headers, body: JSON.stringify({ action: "save_preferences", ...preferences }) });
-    } catch { setError("Não foi possível salvar as preferências de e-mail."); }
+      const response = await fetch("/api/achievements", { method: "POST", headers, body: JSON.stringify({ action: "save_preferences", ...preferences }) });
+      if (!response.ok) throw new Error("preference_save_failed");
+    } catch { setData(current => current ? { ...current, preferences: { ...current.preferences, [key]: !value } } : current); setError("Não foi possível salvar. Aplique a migration de preferências de marketing no Supabase e tente novamente."); }
   }
 
   if (loading) return <div className="tx-surface flex items-center gap-3 rounded-2xl p-8"><Loader2 className="animate-spin" size={20}/> Carregando suas conquistas...</div>;
@@ -324,6 +325,7 @@ ${avatarMarkup}
           <Preference label="Receber e-mails do TubeX Conquistas" checked={data?.preferences.email_enabled !== false} onChange={(v: boolean)=>savePreferences("email_enabled",v)}/>
           <Preference label="Resumo semanal" checked={data?.preferences.weekly_digest_enabled !== false} onChange={(v: boolean)=>savePreferences("weekly_digest_enabled",v)}/>
           <Preference label="Avisos de conquistas importantes" checked={data?.preferences.important_email_enabled !== false} onChange={(v: boolean)=>savePreferences("important_email_enabled",v)}/>
+          <Preference label="Receber novidades, anúncios e ofertas do TubeX" checked={data?.preferences.marketing_enabled === true} onChange={(v: boolean)=>savePreferences("marketing_enabled",v)}/>
         </div>
         <div className="mt-5 rounded-xl bg-[var(--tx-surface-2)] p-3 text-xs text-[var(--tx-muted)]"><ShieldCheck size={14} className="mb-1"/> As métricas públicas são obtidas do YouTube Data API. Métricas privadas, como CTR, retenção e receita, serão adicionadas apenas com autorização do YouTube Analytics.</div>
       </div>

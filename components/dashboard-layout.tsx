@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect,useState } from "react";
-import { Sparkles,Gauge,Home,Users,Settings,CreditCard,LifeBuoy,LogOut,ChevronDown,ExternalLink,ShieldCheck,Check,Menu,X,Search,Lightbulb,Download,Puzzle,ArrowRight,MonitorSmartphone,Activity,Trophy,Rss,ChevronRight,ChevronUp,TrendingUp,Eye,Video,BarChart3 } from "lucide-react";
+import { Sparkles,Gauge,Home,Users,Settings,CreditCard,LifeBuoy,LogOut,ChevronDown,ExternalLink,ShieldCheck,Check,Menu,X,Search,Lightbulb,Download,Puzzle,ArrowRight,MonitorSmartphone,Activity,Trophy,Rss,ChevronRight,ChevronUp,TrendingUp,Eye,Video,BarChart3,Mail } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import ThemeToggle from "./theme-toggle";
 import AffiliatePage from "./affiliate-page";
@@ -45,7 +45,7 @@ function Logo(){return <a href="/dashboard" className="flex items-center gap-2" 
 export default function DashboardLayout({user}:{user:any}){
  const [tab,setTab]=useState<Tab>("home");
  const [researchSub,setResearchSub]=useState<"keywords"|"ideas">("keywords");
- const [adminSub,setAdminSub]=useState<"analytics"|"subscribers"|"usage"|"cancellations"|"affiliates">("analytics");
+ const [adminSub,setAdminSub]=useState<"analytics"|"subscribers"|"usage"|"cancellations"|"affiliates"|"emails">("analytics");
  const [mobileOpen,setMobileOpen]=useState(false);
  const [toolsOpen,setToolsOpen]=useState(false);
  const [navQuery,setNavQuery]=useState("");
@@ -183,7 +183,7 @@ export default function DashboardLayout({user}:{user:any}){
   ["achievements",Trophy,"Conquistas"],["affiliate",Users,t.affiliate],["account",Settings,"Conta e assinatura"],["support",LifeBuoy,t.support],
  ];
  // Owner: atalhos diretos para cada módulo de monitoramento.
- const ownerItems:[string,any,string][]=[["analytics",Activity,"Analytics"],["subscribers",Users,"Assinantes"],["usage",TrendingUp,"Uso (free)"],["cancellations",X,"Cancelamentos"],["affiliates",ShieldCheck,"Afiliados (admin)"]];
+ const ownerItems:[string,any,string][]=[["analytics",Activity,"Analytics"],["subscribers",Users,"Assinantes"],["usage",TrendingUp,"Uso (free)"],["cancellations",X,"Cancelamentos"],["emails",Mail,"E-mails"],["affiliates",ShieldCheck,"Afiliados (admin)"]];
  const ownerButton=([sub,Icon,label]:[string,any,string])=><button key={sub} onClick={()=>selectTab(`admin:${sub}`)} aria-current={tab==="admin"&&adminSub===sub?"page":undefined} className={`tx-nav-item is-small ${tab==="admin"&&adminSub===sub?"is-active":""}`}><span className="tx-nav-icon"><Icon size={16}/></span><span className="min-w-0 flex-1 truncate text-left">{label}</span></button>;
  const ownerSection=isOwner?<section className="tx-nav-group tx-nav-owner"><p className="tx-nav-heading">Owner <span className="tx-owner-tag">OWNER</span></p>{ownerItems.map(ownerButton)}</section>:null;
  const titles:Record<Tab,string>={home:"Início",analytics:"Analytics do YouTube",ai:"TubeX AI",research:"Pesquisar",optimize:"Otimizar",achievements:"Conquistas",affiliate:t.affiliate,account:"Conta e assinatura",support:t.support,admin:"Admin"};
@@ -200,9 +200,9 @@ export default function DashboardLayout({user}:{user:any}){
   const legacy:Record<string,Tab>={dashboard:"home",feed:"home",intelligence:"optimize",workspace:"research",creator:"research",billing:"account",stats:"analytics",studio:"analytics",behavior:"admin",usage:"admin",cancellations:"admin"};
   const next=(legacy[base]||base) as Tab;
   if(base==="creator"||sub==="ideas")setResearchSub("ideas");else if(base==="workspace"||sub==="keywords")setResearchSub("keywords");
-  const adminMap:Record<string,any>={analytics:"analytics",behavior:"subscribers",usage:"usage",cancellations:"cancellations",admin:"affiliates"};
+  const adminMap:Record<string,any>={analytics:"analytics",behavior:"subscribers",usage:"usage",cancellations:"cancellations",emails:"emails",admin:"affiliates"};
   if(next==="admin"&&base!=="admin")setAdminSub(adminMap[base]||"analytics");
-  if(base==="admin"&&["analytics","subscribers","usage","cancellations","affiliates"].includes(sub))setAdminSub(sub as any);
+  if(base==="admin"&&["analytics","subscribers","usage","cancellations","affiliates","emails"].includes(sub))setAdminSub(sub as any);
   setTab(next);setMobileOpen(false);
   try{document.querySelector(".tx-dashboard-content")?.scrollTo({top:0,behavior:"smooth"})}catch{}
   const moduleByTab:Record<string,string>={home:"dashboard",analytics:"youtube_analytics",ai:"ai",research:"seo_explorer",optimize:"intelligence_center",achievements:"achievements",affiliate:"affiliate",account:"account",support:"support"};

@@ -158,7 +158,7 @@ export async function GET(request: Request) {
   const cutoff7 = now - 7 * DAY;
 
   // A base é reconstruída a partir de users + Auth. Não depende de eventos recentes.
-  const [userRows, authUsers, eventRows, installations, referrals, sales, aiCreditRows] = await Promise.all([
+  const [userRows, authUsers, eventRows, installations, referrals, sales, aiCreditRows, cancellationRows] = await Promise.all([
     fetchAll("users", "*"),
     fetchAuthUsers(),
     fetchRecentEvents(),
@@ -166,6 +166,7 @@ export async function GET(request: Request) {
     fetchAll("affiliate_referrals", "id,referred_email,referred_name,plan,status,stripe_subscription_id,updated_at,created_at"),
     fetchAll("affiliate_sales", "id,customer_email,customer_name,plan,status,stripe_subscription_id,last_payment_date,created_at"),
     fetchAll("tubex_ai_credit_usage", "user_id,used,updated_at"),
+    fetchAll("cancellation_requests", "id,user_id,account_email,stripe_subscription_id,reason,feedback,improvement,status,created_at,completed_at,period_end"),
   ]);
   // Último uso da IA (Chat/Thumbnail) por conta, a partir do consumo de créditos.
   const lastAiByUser = new Map<string, string>();
@@ -176,7 +177,7 @@ export async function GET(request: Request) {
   }
   const fmtBR = (v: any) => ms(v) ? new Date(ms(v)).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 
-  type Bucket = { key: string; email: string; emails: Set<string>; ids: Set<string>; row: any; auth: any; installs: any[]; events: any[]; referrals: any[]; sales: any[] };
+  type Bucket = { key: string; email: string; emails: Set<string>; ids: Set<string>; row: any; auth: any; installs: any[]; events: any[]; referrals: any[]; sales: any[]; cancellations: any[] };
   const buckets = new Map<string, Bucket>();
   const idToKey = new Map<string, string>();
   const emailToKey = new Map<string, string>();
@@ -192,7 +193,7 @@ export async function GET(request: Request) {
     if (!key) return null;
     let bucket = buckets.get(key);
     if (!bucket) {
-      bucket = { key, email, emails: new Set(), ids: new Set(), row: null, auth: null, installs: [], events: [], referrals: [], sales: [] };
+      bucket = { key, email, emails: new Set(), ids: new Set(), row: null, auth: null, installs: [], events: [], referrals: [], sales: [], cancellations: [] };
       buckets.set(key, bucket);
     }
     if (email) {
@@ -231,6 +232,10 @@ export async function GET(request: Request) {
     const bucket = ensure(sale.customer_email);
     if (bucket) bucket.sales.push(sale);
   }
+  for (const cancellation of cancellationRows) {
+    const bucket = ensure(cancellation.account_email, cancellation.user_id);
+    if (bucket) bucket.cancellations.push(cancellation);
+  }
   for (const event of eventRows) {
     const props = event.properties && typeof event.properties === "object" ? event.properties : {};
     const key = (event.user_id && idToKey.get(String(event.user_id))) ||
@@ -266,14 +271,15 @@ export async function GET(request: Request) {
     );
     const effectivePlan = PAID_PLANS.has(rawPlan) ? rawPlan : normalizePlan(activeReferral?.plan);
     const billingStatus = rowStatus || str(activeReferral?.status || "unknown").toLowerCase();
-    const currentSubscriber = PAID_PLANS.has(effectivePlan) &&
+    const isOwner = OWNER_EMAILS.includes(email) || rawPlan === "owner" || row.is_owner === true || row.is_admin === true || [row.role, row.user_role, row.account_role].some((value) => ["owner", "admin", "administrator"].includes(str(value).toLowerCase()));
+    const currentSubscriber = !isOwner && PAID_PLANS.has(effectivePlan) &&
       (VALID_STATUSES.has(billingStatus) || (!rowStatus && Boolean(stripeSubId || activeReferral)));
-    const formerSubscriber = !currentSubscriber && (
+    const formerSubscriber = !isOwner && !currentSubscriber && (
       Boolean(stripeSubId || stripeCustomerId) || referralHistory || salesHistory ||
       (PAID_PLANS.has(rawPlan) && ["canceled", "cancelled", "inactive", "expired"].includes(billingStatus))
     );
-    const isSubscriber = currentSubscriber || formerSubscriber;
-    const plan = currentSubscriber ? effectivePlan : formerSubscriber ? (PAID_PLANS.has(historicPlan) ? historicPlan : "assinante anterior") : "free";
+    const isSubscriber = currentSubscriber || formerSubscriber || isOwner;
+    const plan = isOwner ? "owner" : currentSubscriber ? effectivePlan : formerSubscriber ? (PAID_PLANS.has(historicPlan) ? historicPlan : "assinante anterior") : "free";
 
     const events = bucket.events.sort((a, b) => ms(a.created_at) - ms(b.created_at));
     const nonUsageEvents = new Set(["login_success", "logout", "session_started", "install", "installed", "extension_installed", "payment_succeeded", "subscription_created", "subscription_canceled", "checkout_started", "webhook_received", "heartbeat", "sync", "sync_success"]);
@@ -330,7 +336,12 @@ export async function GET(request: Request) {
         at: str(e.created_at),
         plan: str(e.properties?.plan) || null,
         source: str(e.properties?.source) || null,
-      })).slice(-30).reverse();
+      }));
+    for (const request of bucket.cancellations) {
+      paymentEvents.push({ eventName: "cancellation_requested", label: "Cancelamento solicitado", at: str(request.created_at), plan: null, source: str(request.reason) || null });
+      if (request.completed_at) paymentEvents.push({ eventName: "cancellation_completed", label: "Cancelamento concluído", at: str(request.completed_at), plan: null, source: str(request.reason) || null });
+    }
+    paymentEvents.sort((a, b) => ms(b.at) - ms(a.at));
 
     const installLastSeen = maxDate(...bucket.installs.map((x) => x.last_seen));
     const authLastLogin = iso(auth?.last_sign_in_at);
@@ -346,19 +357,24 @@ export async function GET(request: Request) {
     if (legacyOnly) accountsWithoutEvents++;
     if (legacyOnly && (authLastLogin || installLastSeen)) legacyAccounts++;
 
+    const subscriptionEvents = events.filter((e) => /subscription_(created|activated)/i.test(str(e.event_name)));
     const subscribedAt = minDate(
       row.subscribed_at, row.subscription_started_at,
       ...bucket.referrals.map((x) => x.created_at),
-      ...bucket.sales.map((x) => x.created_at)
+      ...bucket.sales.map((x) => x.created_at),
+      ...subscriptionEvents.map((x) => x.created_at)
     );
     const canceledReferral = bucket.referrals.filter((x) => ["canceled", "cancelled", "inactive"].includes(str(x.status).toLowerCase()));
+    const latestCancellation = [...bucket.cancellations].sort((a, b) => ms(b.created_at) - ms(a.created_at))[0] || null;
+    const cancelEvent = [...events].filter((e) => /subscription_(canceled|cancelled)/i.test(str(e.event_name))).sort((a, b) => ms(b.created_at) - ms(a.created_at))[0] || null;
     const canceledAt = maxDate(
       row.canceled_at, row.cancelled_at, row.subscription_canceled_at,
-      ...canceledReferral.map((x) => x.updated_at || x.created_at)
+      ...canceledReferral.map((x) => x.updated_at || x.created_at),
+      ...bucket.cancellations.map((x) => x.completed_at), cancelEvent?.created_at
     );
-    const cancelReason = str(row.cancel_reason || row.cancellation_reason || row.cancel_feedback || row.cancellation_feedback) || null;
+    const cancelReason = str(row.cancel_reason || row.cancellation_reason || row.cancel_feedback || row.cancellation_feedback || latestCancellation?.reason || cancelEvent?.properties?.reason) || null;
     const cancelCode = str(row.cancel_code || row.cancellation_code) || null;
-    const cancelComment = str(row.cancel_comment || row.cancellation_comment) || null;
+    const cancelComment = str(row.cancel_comment || row.cancellation_comment || latestCancellation?.feedback || latestCancellation?.improvement || cancelEvent?.properties?.comment) || null;
     const cancelLabel = cancelReason || (canceledReferral.length ? "Cancelamento registrado no histórico de afiliados" : null);
 
     // Qualquer sinal recente conta: uso de recurso, login, sincronização da extensão ou IA.
@@ -369,7 +385,10 @@ export async function GET(request: Request) {
     const hoursSinceActivity = activityReference ? Math.max(0, Math.floor((now - ms(activityReference)) / 3_600_000)) : null;
     let status: "active" | "at_risk" | "inactive" | "canceled";
     const statusReasons: string[] = [];
-    if (formerSubscriber) {
+    if (isOwner) {
+      status = "active";
+      statusReasons.push("Conta Owner do TubeX; não é classificada pelo estado da assinatura Stripe.");
+    } else if (formerSubscriber) {
       status = "canceled";
       statusReasons.push("Há evidência de assinatura anterior, mas não há assinatura válida no cadastro atual.");
     } else if (billingStatus === "past_due") {
@@ -403,6 +422,9 @@ export async function GET(request: Request) {
     const totalActions = resourceEvents.length;
     const subscribeTime = ms(subscribedAt);
     const beforeEvents = subscribeTime ? resourceEvents.filter((e) => ms(e.created_at) < subscribeTime) : [];
+    const beforeActiveDates = [...new Set(beforeEvents.map((e) => dayKey(e.created_at)).filter(Boolean))].sort();
+    const beforeFirstUse = minDate(...beforeEvents.map((e) => e.created_at));
+    const beforeLastUse = maxDate(...beforeEvents.map((e) => e.created_at));
     const beforeModules = new Map<string, number>();
     for (const e of beforeEvents) {
       const name = moduleLabel(str(e.module || e.event_name || "outro"));
@@ -412,19 +434,25 @@ export async function GET(request: Request) {
     let propensity = 0;
     const addFactor = (label: string, points: number) => { propensity += points; factors.push({ label, points }); };
     // Intenção comercial só é calculada para contas sem assinatura válida.
-    if (!currentSubscriber) {
+    if (!currentSubscriber && !isOwner) {
       if (quotaEvents.length) addFactor(`Atingiu limites ${quotaEvents.length} vez(es)`, Math.min(35, quotaEvents.length >= 3 ? 35 : 25));
       if (checkoutEvents.length) addFactor("Iniciou checkout", 25);
       if (upgradeEvents.length) addFactor("Clicou em upgrade/assinar", 15);
-      if (days30.length >= 5) addFactor("Ativo em 5 ou mais dias no mês", 15);
-      else if (days30.length >= 2) addFactor("Ativo em 2 a 4 dias no mês", 8);
-      if (actions30 >= 30) addFactor("30 ou mais ações no mês", 10);
-      if (usage7.length) addFactor("Usou nos últimos 7 dias", 5);
+      if (days30.length >= 10) addFactor("Ativo em 10 ou mais dias no mês", 20);
+      else if (days30.length >= 5) addFactor("Ativo em 5 a 9 dias no mês", 15);
+      else if (days30.length >= 2) addFactor("Ativo em 2 a 4 dias no mês", 10);
+      else if (days30.length === 1 && activityDays !== null && activityDays <= 7) addFactor("Usou o produto recentemente", 6);
+      if (actions30 >= 1000) addFactor("Uso muito alto: 1.000+ ações no mês", 25);
+      else if (actions30 >= 300) addFactor("Uso alto: 300+ ações no mês", 20);
+      else if (actions30 >= 100) addFactor("Uso recorrente: 100+ ações no mês", 15);
+      else if (actions30 >= 30) addFactor("30+ ações no mês", 10);
+      if (activityDays !== null && activityDays <= 1) addFactor("Atividade nas últimas 24 horas", 20);
+      else if (activityDays !== null && activityDays <= 7 && !usage7.length) addFactor("Atividade na última semana", 10);
       if (formerSubscriber) addFactor("Já foi assinante", 5);
       if (activityDays !== null && activityDays > 30) addFactor("Sem uso há mais de 30 dias", -20);
     }
     propensity = Math.max(0, Math.min(100, propensity));
-    const propensityTier = currentSubscriber ? null : propensity >= 60 ? "hot" : propensity >= 30 ? "warm" : "cold";
+    const propensityTier = currentSubscriber || isOwner ? null : propensity >= 50 ? "hot" : propensity >= 25 ? "warm" : "cold";
 
     const loginCount = loginEvents.length;
     const account = {
@@ -436,12 +464,15 @@ export async function GET(request: Request) {
       status,
       statusReasons,
       isSubscriber,
+      isOwner,
       currentSubscriber,
       formerSubscriber,
       linkedEmails: bucket.emails.size || 1,
       createdAt: iso(row.created_at || auth?.created_at),
       subscribedAt,
       canceledAt,
+      cancellationRequestedAt: latestCancellation ? iso(latestCancellation.created_at) : null,
+      cancellationStatus: latestCancellation ? str(latestCancellation.status) || null : null,
       cancelReason,
       cancelCode,
       cancelLabel,
@@ -456,7 +487,7 @@ export async function GET(request: Request) {
       propensity,
       propensityTier,
       propensityFactors: factors,
-      subscribeDrivers: { quotaHitsBefore: beforeEvents.filter((e) => /quota|limit_reached|limit_hit|usage_limit/i.test(str(e.event_name))).length, topModules: [...beforeModules.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 5) },
+      subscribeDrivers: { quotaHitsBefore: beforeEvents.filter((e) => /quota|limit_reached|limit_hit|usage_limit/i.test(str(e.event_name))).length, actionsBefore: beforeEvents.length, activeDaysBefore: beforeActiveDates.length, firstUseAt: beforeFirstUse, lastUseAt: beforeLastUse, daysFromSignupToSubscribe: row.created_at && subscribedAt ? Math.max(0, Math.floor((subscribeTime - ms(row.created_at)) / DAY)) : null, topModules: [...beforeModules.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 5) },
       daysSinceActivity,
       hoursSinceActivity,
       firstLoginAt,
@@ -483,7 +514,7 @@ export async function GET(request: Request) {
   }
 
   const selectedAccounts = accounts.filter((account: any) =>
-    segment === "free" ? !account.currentSubscriber : account.isSubscriber
+    segment === "free" ? !account.currentSubscriber && !account.isOwner : account.isSubscriber
   ).sort((a: any, b: any) => (ms(b.lastActivityAt) || 0) - (ms(a.lastActivityAt) || 0));
 
   return NextResponse.json({

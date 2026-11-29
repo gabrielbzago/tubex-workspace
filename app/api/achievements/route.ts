@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
+import { buildAchievementEmail } from "@/lib/achievement-email";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -101,7 +102,7 @@ export async function GET(request: Request) {
     achievements,
     history: historyResult.data || [],
     goals: goalsResult.data || [],
-    preferences: preferencesResult.data || { email_enabled: true, weekly_digest_enabled: true, important_email_enabled: true },
+    preferences: preferencesResult.data || { email_enabled: true, weekly_digest_enabled: true, important_email_enabled: true, marketing_enabled: false },
     points: unlocked.reduce((sum: number, item: any) => sum + Number((catalogResult.data || []).find((a: any) => a.code === item.achievement_code)?.points || 0), 0),
   });
 }
@@ -117,6 +118,7 @@ export async function POST(request: Request) {
       email_enabled: body.email_enabled !== false,
       weekly_digest_enabled: body.weekly_digest_enabled !== false,
       important_email_enabled: body.important_email_enabled !== false,
+      marketing_enabled: body.marketing_enabled === true,
       updated_at: new Date().toISOString(),
     };
     const { error } = await supabaseAdmin.from("achievement_preferences").upsert(preferences, { onConflict: "user_id" });
@@ -208,8 +210,8 @@ export async function POST(request: Request) {
     }).eq("id", goal.id);
   }
 
-  // All new achievements enter the weekly digest. Important milestones also trigger
-  // one immediate message when the creator has explicitly kept that preference enabled.
+  // Every new achievement enters the optional digest and can trigger an immediate
+  // notification. Duplicate unlocks are excluded by the unique user/channel/code key.
   if (newlyUnlocked.length && user.email) {
     const { data: preferences } = await supabaseAdmin.from("achievement_preferences").select("*").eq("user_id", user.id).maybeSingle();
     const digestRows = newlyUnlocked.map((item: any) => ({
@@ -218,19 +220,19 @@ export async function POST(request: Request) {
     }));
     await supabaseAdmin.from("achievement_email_logs").insert(digestRows);
 
-    const important = newlyUnlocked.filter((item: any) => item.importance === "important");
+    const immediate = newlyUnlocked;
     const resendKey = process.env.RESEND_API_KEY || "";
     const from = process.env.RESEND_FROM_EMAIL || "";
-    if (important.length && preferences?.email_enabled !== false && preferences?.important_email_enabled !== false && resendKey && from) {
-      for (const item of important) {
+    if (immediate.length && preferences?.email_enabled !== false && preferences?.important_email_enabled !== false && resendKey && from) {
+      for (const item of immediate) {
         try {
           const response = await fetch("https://api.resend.com/emails", {
             method: "POST",
             headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
             body: JSON.stringify({
               from, to: [user.email],
-              subject: `Conquista desbloqueada: ${item.title} · TubeX`,
-              html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;padding:28px;color:#171923"><div style="background:#171923;color:#f5c84c;padding:20px;border-radius:14px;font-size:22px;font-weight:800">TubeX · Conquistas</div><p style="color:#b18419;font-weight:700;margin-top:28px">NOVA CONQUISTA</p><h1>${String(item.title).replace(/[&<>"']/g, (c: string) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c] || c))}</h1><p>${String(item.description).replace(/[&<>"']/g, (c: string) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c] || c))}</p><p>Seu progresso foi registrado no TubeX. Continue avançando em direção à próxima meta!</p><a href="${process.env.NEXT_PUBLIC_APP_URL || "https://tubex.app.br"}/dashboard" style="display:inline-block;background:#f5c84c;color:#171923;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700">Ver minhas conquistas</a></div>`,
+              subject: `Sua conquista TubeX: ${item.title} 🏆`,
+              html: buildAchievementEmail({ title: item.title, description: item.description, channel: profile.channel_title || "Seu canal", value: metricMap[item.metric] || item.threshold }),
             }),
           });
           const result = await response.json().catch(() => ({}));

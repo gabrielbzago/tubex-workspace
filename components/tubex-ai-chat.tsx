@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ClipboardEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "@/lib/supabase";
 import { getGoogleAccessToken } from "@/lib/tubex-google-token-client";
@@ -24,6 +24,19 @@ type CreditPack = { id: string; name: string; credits: number; amountCents: numb
 type UpgradeOffer = { plan: string; label: string; credits: number } | null;
 
 function fmt(n: number) { return Number(n || 0).toLocaleString("pt-BR"); }
+
+function ThumbnailReferencePreview({ file, onRemove, disabled }: { file: File; onRemove: () => void; disabled: boolean }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return <span className="relative h-16 w-20 overflow-hidden rounded-lg border border-[var(--tx-border)] bg-black/20">
+    {src && <img src={src} alt={file.name} className="h-full w-full object-cover"/>}
+    <button type="button" onClick={onRemove} disabled={disabled} aria-label={`Remover ${file.name}`} className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white"><X size={11}/></button>
+  </span>;
+}
 
 /** Loja de créditos: pacotes avulsos + upgrade de plano. Usada inline (créditos esgotados) e no modal. */
 function CreditStore({ quota, packs, upgrade, buying, onBuy, compact = false }: {
@@ -250,10 +263,12 @@ export default function TubeXAIChat() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeId, setActiveId] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [attachments, setAttachments] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [imageBusy, setImageBusy] = useState(false);
   const [thumbnailMode, setThumbnailMode] = useState(false);
   const [thumbnailPrompt, setThumbnailPrompt] = useState("");
+  const [thumbnailFiles, setThumbnailFiles] = useState<File[]>([]);
   const [thumbnail, setThumbnail] = useState("");
   const [error, setError] = useState("");
   const [upgradeRequired, setUpgradeRequired] = useState(false);
@@ -282,6 +297,8 @@ export default function TubeXAIChat() {
   const [atBottom, setAtBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const attachmentRef = useRef<HTMLInputElement>(null);
+  const thumbnailAttachmentRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stickRef = useRef(true);
   const prefillRef = useRef<string | null>(null);
@@ -446,10 +463,13 @@ export default function TubeXAIChat() {
   }
 
   async function send(text = prompt, base: Message[] = messages) {
-    const value = text.trim(); if (!value || busy || !active) return;
+    const queuedFiles = attachments;
+    const value = text.trim(); if ((!value && !queuedFiles.length) || busy || !active) return;
+    if (queuedFiles.length > 3 || queuedFiles.some(file => file.size > 2 * 1024 * 1024)) { setError("Anexe até 3 arquivos, com no máximo 2 MB cada."); return; }
     const sessionId = active.id;
-    const next: Message[] = [...base, { role: "user", content: value }];
-    updateMessages(next, sessionId); setPrompt(""); setBusy(true); setError(""); setUpgradeRequired(false); setThumbnail(""); setTyping(null);
+    const fileNames = queuedFiles.map(file => file.name).join(", ");
+    const next: Message[] = [...base, { role: "user", content: `${value}${fileNames ? `${value ? "\n" : ""}📎 ${fileNames}` : ""}` }];
+    updateMessages(next, sessionId); setPrompt(""); setAttachments([]); setBusy(true); setError(""); setUpgradeRequired(false); setThumbnail(""); setTyping(null);
     stickRef.current = true;
     const controller = new AbortController(); abortRef.current = controller;
     try {
@@ -458,11 +478,18 @@ export default function TubeXAIChat() {
       let googleToken = "";
       try { googleToken = await getGoogleAccessToken(); } catch {}
       // authedFetch renova a sessão do site em silêncio se o token tiver vencido.
+      const files = await Promise.all(queuedFiles.map(async file => {
+        if (file.type.startsWith("image/")) {
+          const dataUrl = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error(`Não foi possível ler ${file.name}.`)); reader.readAsDataURL(file); });
+          return { name: file.name, type: file.type, data: dataUrl };
+        }
+        return { name: file.name, type: file.type || "text/plain", text: (await file.text()).slice(0, 40000) };
+      }));
       const response = await authedFetch("/api/ai/chat", {
         method: "POST",
         signal: controller.signal,
         headers: { "Content-Type": "application/json", ...(googleToken ? { "X-Google-Token": googleToken } : {}) },
-        body: JSON.stringify({ messages: next.slice(-12), channelContext, selectedVideos, mode }),
+        body: JSON.stringify({ messages: next.slice(-12), channelContext, selectedVideos, mode, attachments: files }),
       });
       const payload = await response.json();
       if (payload.quota) setQuota(payload.quota);
@@ -581,21 +608,67 @@ export default function TubeXAIChat() {
   async function generateThumbnail() {
     if (thumbnailPrompt.trim().length < 5 || imageBusy) return;
     setImageBusy(true); setError(""); setUpgradeRequired(false); setThumbnail("");
+    const timeout = new AbortController();
+    const timeoutId = window.setTimeout(() => timeout.abort(), 55_000);
     try {
+      const references = await Promise.all(thumbnailFiles.map(file => new Promise<{ name: string; dataUrl: string }>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => typeof reader.result === "string" ? resolve({ name: file.name, dataUrl: reader.result }) : reject(new Error(`Não foi possível ler ${file.name}.`));
+        reader.onerror = () => reject(new Error(`Não foi possível ler ${file.name}.`));
+        reader.readAsDataURL(file);
+      })));
       const { data } = await supabase.auth.getSession(); const token = data.session?.access_token;
       const response = await fetch("/api/ai/thumbnail", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ prompt: thumbnailPrompt, channelContext }),
+        body: JSON.stringify({ prompt: thumbnailPrompt, channelContext, references }),
+        signal: timeout.signal,
       });
-      const payload = await response.json();
+      const payload = await response.json().catch(() => ({}));
       if (payload.quota) setQuota(payload.quota);
-      if (!response.ok) { setUpgradeRequired(Boolean(payload.upgradeRequired)); throw new Error(payload.error || "Não foi possível gerar a imagem."); }
+      if (!response.ok) { setUpgradeRequired(Boolean(payload.upgradeRequired)); throw new Error(payload.error || `Não foi possível gerar a imagem (${response.status}).`); }
       setThumbnail(payload.image);
-      updateMessages([...messages, { role: "user", content: `Criar thumbnail: ${thumbnailPrompt}` }, { role: "assistant", content: "Sua thumbnail foi gerada. Você pode visualizar e salvar a imagem abaixo." }]);
-      setThumbnailMode(false); setThumbnailPrompt("");
-    } catch (e: any) { setError(e?.message || "Falha ao gerar thumbnail."); }
-    finally { setImageBusy(false); }
+      const refsLabel = references.length ? ` (${references.length} imagem(ns) de referência)` : "";
+      updateMessages([...messages, { role: "user", content: `Criar thumbnail: ${thumbnailPrompt}${refsLabel}` }, { role: "assistant", content: "Sua thumbnail foi gerada. Você pode visualizar e salvar a imagem abaixo." }]);
+      setThumbnailMode(false); setThumbnailPrompt(""); setThumbnailFiles([]);
+    } catch (e: any) { setError(timeout.signal.aborted ? "A geração demorou mais que o esperado. Tente novamente; suas imagens de referência continuam anexadas." : e?.message || "Falha ao gerar thumbnail."); }
+    finally { window.clearTimeout(timeoutId); setImageBusy(false); }
+  }
+
+  function addThumbnailReferences(files: File[]) {
+    let message = "";
+    const merged = [...thumbnailFiles];
+    for (const file of files) {
+      if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { message = "Use imagens PNG, JPG ou WebP como referência."; continue; }
+      if (file.size > 1_500_000) { message = `${file.name} excede o limite de 1,5 MB.`; continue; }
+      if (merged.length >= 3) { message = "Anexe no máximo 3 imagens de referência."; break; }
+      if (merged.reduce((sum, item) => sum + item.size, file.size) > 3_000_000) { message = "O tamanho total das referências não pode passar de 3 MB."; break; }
+      merged.push(file);
+    }
+    setThumbnailFiles(merged);
+    setError(message);
+  }
+
+  function pasteThumbnailReferences(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const pasted = Array.from(event.clipboardData.items)
+      .filter(item => item.kind === "file" && /^image\/(png|jpeg|webp)$/.test(item.type))
+      .map((item, index) => item.getAsFile()).filter((file): file is File => !!file)
+      .map((file, index) => new File([file], `referencia-colada-${Date.now()}-${index}.${file.type === "image/jpeg" ? "jpg" : file.type.split("/")[1]}`, { type: file.type }));
+    if (!pasted.length) return;
+    event.preventDefault();
+    addThumbnailReferences(pasted);
+  }
+
+  function pasteChatImages(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const pasted = Array.from(event.clipboardData.items)
+      .filter(item => item.kind === "file" && /^image\/(png|jpeg|webp|gif)$/.test(item.type))
+      .map(item => item.getAsFile()).filter((file): file is File => !!file)
+      .map((file, index) => new File([file], `imagem-colada-${Date.now()}-${index}.${file.type.split("/")[1] || "png"}`, { type: file.type }));
+    if (!pasted.length) return;
+    event.preventDefault();
+    const valid = pasted.filter(file => file.size <= 2 * 1024 * 1024);
+    setAttachments(current => [...current, ...valid].slice(0, 3));
+    setError(valid.length < pasted.length ? "Cada imagem colada deve ter até 2 MB." : "");
   }
 
   useEffect(() => {
@@ -741,8 +814,13 @@ export default function TubeXAIChat() {
             {!atBottom && !isFresh && <button type="button" className="tx-ai-jump" onClick={() => { stickRef.current = true; scrollToBottom(); }} aria-label="Ir para o fim da conversa"><ArrowDown size={16}/></button>}
             {thumbnailMode && <div className="tx-ai-tool-panel">
               <div className="flex items-center justify-between"><div className="flex items-center gap-2 text-[13px] font-bold"><ImagePlus size={16} className="text-[var(--tx-blue)]"/> Criar thumbnail</div><button onClick={() => setThumbnailMode(false)} className="tx-ai-icon-btn" aria-label="Fechar"><X size={14}/></button></div>
-              <textarea value={thumbnailPrompt} onChange={e => setThumbnailPrompt(e.target.value)} placeholder="Descreva o vídeo, o conceito visual, texto da capa e elementos que deseja incluir..." rows={3}/>
-              <div className="flex justify-end"><button onClick={generateThumbnail} disabled={imageBusy || thumbnailPrompt.trim().length < 5} className="tx-ai-generate-btn">{imageBusy ? <LoaderCircle size={14} className="animate-spin"/> : <WandSparkles size={14}/>} Gerar thumbnail · 100 créditos</button></div>
+              <textarea value={thumbnailPrompt} onChange={e => setThumbnailPrompt(e.target.value)} onPaste={pasteThumbnailReferences} placeholder="Descreva o vídeo, o conceito visual, texto da capa e elementos que deseja incluir... (Ctrl+V para colar uma imagem de referência)" rows={3}/>
+              <input ref={thumbnailAttachmentRef} type="file" multiple accept="image/png,image/jpeg,image/webp" className="hidden" onChange={event => { addThumbnailReferences(Array.from(event.target.files || [])); event.target.value = ""; }}/>
+              <div className="mt-2 rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold">Imagens de referência</p><p className="mt-0.5 text-[10px] text-[var(--tx-muted)]">Fotos, personagens ou capas para inspirar o resultado · PNG, JPG ou WebP · até 3 imagens</p></div><button type="button" onClick={() => thumbnailAttachmentRef.current?.click()} disabled={imageBusy || thumbnailFiles.length >= 3} className="tx-ai-tool-btn"><Plus size={14}/><span>Adicionar imagens</span></button></div>
+                {thumbnailFiles.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{thumbnailFiles.map((file, index) => <ThumbnailReferencePreview key={`${file.name}:${index}`} file={file} disabled={imageBusy} onRemove={() => setThumbnailFiles(items => items.filter((_, i) => i !== index))}/>)}</div>}
+              </div>
+              <div className="flex items-center justify-between gap-3"><p className="text-[10px] text-[var(--tx-muted)]">{imageBusy ? "Gerando sua thumbnail… isso pode levar alguns segundos." : "As imagens são enviadas somente para esta geração."}</p><button onClick={generateThumbnail} disabled={imageBusy || thumbnailPrompt.trim().length < 5} className="tx-ai-generate-btn">{imageBusy ? <><LoaderCircle size={14} className="animate-spin"/> Gerando…</> : <><WandSparkles size={14}/> Gerar thumbnail · 100 créditos</>}</button></div>
             </div>}
             <form onSubmit={e => { e.preventDefault(); void send(); }} className="tx-ai-composer">
               {selectedVideos.length > 0 && <div className="flex flex-wrap gap-2 pb-2">
@@ -752,9 +830,12 @@ export default function TubeXAIChat() {
                   <button type="button" onClick={() => setSelectedVideos(current => current.filter(item => item.id !== video.id))} className="shrink-0 rounded p-1 hover:bg-black/10" aria-label={"Remover " + video.title}><X size={12}/></button>
                 </span>)}
               </div>}
-              <textarea ref={textareaRef} value={prompt} onChange={e => setPrompt(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} rows={1} placeholder="Pergunte ao TubeX AI..." aria-label="Mensagem para o TubeX AI" enterKeyHint="send" />
+              {attachments.length > 0 && <div className="flex flex-wrap gap-2 pb-2">{attachments.map((file,index)=><span key={`${file.name}:${index}`} className="flex items-center gap-2 rounded-lg border border-[var(--tx-border)] bg-[var(--tx-surface-2)] px-2 py-1 text-[10px]"><Paperclip size={12}/><span className="max-w-48 truncate">{file.name}</span><button type="button" onClick={()=>setAttachments(items=>items.filter((_,i)=>i!==index))} aria-label={`Remover ${file.name}`}><X size={12}/></button></span>)}</div>}
+              <input ref={attachmentRef} type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv,.json" className="hidden" onChange={event=>{const added=Array.from(event.target.files||[]);setAttachments(current=>[...current,...added].slice(0,3));event.target.value="";}}/>
+              <textarea ref={textareaRef} value={prompt} onChange={e => setPrompt(e.target.value)} onPaste={pasteChatImages} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} rows={1} placeholder="Pergunte ao TubeX AI..." aria-label="Mensagem para o TubeX AI" enterKeyHint="send" />
               <div className="tx-ai-composer-tools">
                 <div className="flex items-center gap-1">
+                  <button type="button" onClick={()=>attachmentRef.current?.click()} className="tx-ai-tool-btn" title="Anexar imagens ou documentos"><Paperclip size={15}/><span>Arquivo</span></button>
                   <button type="button" onClick={() => void openVideoPicker()} className="tx-ai-tool-btn" title="Adicionar vídeo como contexto"><Plus size={15}/><span>Vídeo</span></button>
                   <button type="button" onClick={() => setThumbnailMode(v => !v)} className={`tx-ai-tool-btn ${thumbnailMode ? "active" : ""}`}><ImagePlus size={15}/><span>Thumbnail</span></button>
                   <div className="relative">
@@ -764,7 +845,7 @@ export default function TubeXAIChat() {
                 </div>
                 {busy || typing
                   ? <button type="button" onClick={stop} className="tx-ai-send is-stop" aria-label="Parar resposta" title="Parar"><Square size={13} fill="currentColor"/></button>
-                  : <button type="submit" disabled={!prompt.trim()} className="tx-ai-send" aria-label="Enviar"><ArrowUp size={18}/></button>}
+                  : <button type="submit" disabled={!prompt.trim()&&!attachments.length} className="tx-ai-send" aria-label="Enviar"><ArrowUp size={18}/></button>}
               </div>
             </form>
             <p className="tx-ai-disclaimer">O TubeX AI pode cometer erros. Confira métricas antes de tomar decisões. <span className="tx-ai-hide-mobile">Enter envia · Shift+Enter quebra linha</span></p>

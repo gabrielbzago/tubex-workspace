@@ -40,12 +40,9 @@ export async function GET(request: Request) {
 
   // Paginado: o Supabase devolve no máximo 1.000 linhas por requisição.
   const [eventResult, installResult, userResult, creditResult, authUsers] = await Promise.all([
-    fetchEventsSince(
-      since,
-      "id,user_id,install_id,session_id,event_name,module,properties,created_at",
-      (q: any) => q.or(`module.in.(${CHAT_MODULES.join(",")}),event_name.ilike.*chat*`),
-      50_000,
-    ),
+    // Filtra localmente: o filtro .or() anterior descartava eventos de Chat em
+    // instalações que usavam aliases de módulo/evento diferentes.
+    fetchEventsSince(since, "id,user_id,install_id,session_id,event_name,module,properties,created_at", undefined, 50_000),
     fetchTable("tubex_installations", "install_id,email,name,picture,user_id,last_seen", "last_seen"),
     fetchTable("users", "id,email,name,plan"),
     supabaseAdmin.from("tubex_ai_credit_usage").select("user_id,used,updated_at").eq("month_key", monthKey).gt("used", 0).limit(1000),
@@ -101,6 +98,7 @@ export async function GET(request: Request) {
   };
 
   for (const event of eventResult.rows as any[]) {
+    if (!CHAT_MODULES.includes(String(event.module || "").toLowerCase()) && !/chat/i.test(String(event.event_name || ""))) continue;
     const acc = resolve({ user_id: event.user_id, install_id: event.install_id, email: event.properties?.email || null });
     if (!acc) continue;
     const name = String(event.event_name || "");
