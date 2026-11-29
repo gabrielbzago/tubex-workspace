@@ -269,7 +269,7 @@ export default function SeoWorkspace({ user, plan: initialPlan = "free" }: { use
     const options = {
       redirectTo: `${window.location.origin}/dashboard`,
       scopes: "openid email profile https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly",
-      queryParams: { access_type: "offline", prompt: "consent", include_granted_scopes: "true" }
+      queryParams: { access_type: "offline", prompt: "consent" }
     };
     const { data: authData } = await supabase.auth.getSession();
     const currentUser = authData.session?.user;

@@ -49,7 +49,6 @@ export function buildGoogleAuthUrl(request: Request, userId: string, opts: { tab
     access_type: "offline",
     // select_account: mostra a lista de contas e, depois, a escolha do canal (conta de marca).
     prompt: "select_account consent",
-    include_granted_scopes: "true",
     state: `${payload}.${sign(payload)}`,
   });
   return { url: `https://accounts.google.com/o/oauth2/v2/auth?${params}`, nonce: state.n };
