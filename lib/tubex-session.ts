@@ -9,6 +9,7 @@ import { supabase } from "@/lib/supabase";
  * refresh token do Supabase inválido, ou refresh token do Google revogado/inexistente.
  */
 
+// STANDBY: youtube.force-ssl só poderá ser solicitado após a verificação OAuth do Google para comentários.
 export const RELOGIN_EVENT = "tubex-relogin-required";
 export type ReloginReason = "session" | "google";
 
@@ -59,7 +60,7 @@ export async function reloginWithGoogle(email = "") {
     provider: "google",
     options: {
       redirectTo: `${window.location.origin}/dashboard`,
-      scopes: "openid email profile https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.force-ssl https://www.googleapis.com/auth/yt-analytics.readonly",
+      scopes: "openid email profile https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly",
       queryParams,
     },
   });

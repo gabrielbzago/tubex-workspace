@@ -98,7 +98,7 @@ export default function AchievementsCenter({ user }: { user: any }) {
         try { await connectYouTube(); return; } catch {}
         const options = {
           redirectTo: `${window.location.origin}/dashboard`,
-          scopes: "openid email profile https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.force-ssl https://www.googleapis.com/auth/yt-analytics.readonly",
+          scopes: "openid email profile https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly",
           queryParams: { access_type: "offline", prompt: "consent", include_granted_scopes: "true" },
         };
         const currentUser = session?.user;

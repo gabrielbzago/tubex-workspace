@@ -3,16 +3,16 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   BarChart3, Eye, Clock3, Timer, Percent, UserPlus, MousePointerClick, ImageIcon, Wallet, RefreshCw, Loader2, ShieldCheck,
-  ShieldAlert, MessageSquare, CheckCircle2, XCircle, AlertTriangle, X, Search, Globe2, MonitorSmartphone, Users, PlayCircle,
+  ShieldAlert, CheckCircle2, AlertTriangle, X, Search, Globe2, MonitorSmartphone, Users, PlayCircle,
   ArrowUpRight, ArrowDownRight, Sparkles, ThumbsUp, Share2,
 } from "lucide-react";
 import { useChannelData } from "@/lib/tubex-youtube";
 import { getGoogleAccessToken, getGoogleScopes, googleAccessLost } from "@/lib/tubex-google-token-client";
 import { authedFetch, requestSiteRelogin } from "@/lib/tubex-session";
 import {
-  fetchChannelAnalytics, fetchVideoAnalytics, checkCommentsAccess, fmtDuration, AGE_LABELS, GENDER_LABELS,
+  fetchChannelAnalytics, fetchVideoAnalytics, fmtDuration, AGE_LABELS, GENDER_LABELS,
   summarizeChannelAnalytics, summarizeVideoAnalytics,
-  type ChannelAnalytics, type VideoAnalytics, type GoogleScopes, type CommentsCheck, type Section, type Slice, type DailyPoint,
+  type ChannelAnalytics, type VideoAnalytics, type GoogleScopes, type Section, type Slice, type DailyPoint,
   type TopVideo, type RetentionPoint, type DemographicRow,
 } from "@/lib/tubex-yt-analytics";
 import "./tubex-yt-analytics.css";
@@ -154,28 +154,17 @@ function SectionError<T>({ s, what }: { s: Section<T>; what: string }) {
 
 /* ------------------------------ diagnóstico ------------------------------ */
 
-function ConnectionStatus({ scopes, comments }: { scopes: GoogleScopes | null; comments: CommentsCheck | null }) {
+function ConnectionStatus({ scopes }: { scopes: GoogleScopes | null }) {
   const items: [string, boolean, string][] = [
     ["Dados do canal", !!scopes?.readonly, "Vídeos, views e inscritos"],
     ["YouTube Analytics", !!scopes?.analytics, "CTR, retenção, tráfego e público"],
-    ["Comentários", !!scopes?.forceSsl, "Ler e responder comentários"],
     ["Receita", !!scopes?.monetary, "Opcional · canais monetizados"],
   ];
-  const commentLine = !comments ? <span className="tx-ya-muted"><Loader2 size={13} className="animate-spin" /> testando…</span>
-    : comments.status === "ok" ? <span className="tx-ya-ok"><CheckCircle2 size={14} /> Funcionando: {comments.read} comentário(s) lidos{comments.total > comments.read ? ` de ${nf(comments.total)}` : ""}</span>
-    : comments.status === "disabled" ? <span className="tx-ya-warn"><AlertTriangle size={14} /> Comentários desativados nos vídeos recentes</span>
-    : comments.status === "no_videos" ? <span className="tx-ya-muted">Sem vídeos para testar</span>
-    : comments.status === "scope" ? <span className="tx-ya-bad"><XCircle size={14} /> Sem permissão de comentários neste login</span>
-    : comments.status === "expired" ? <span className="tx-ya-bad"><AlertTriangle size={14} /> Conexão indisponível agora, tente atualizar</span>
-    : comments.status === "quota" ? <span className="tx-ya-warn"><AlertTriangle size={14} /> Limite diário da API</span>
-    : <span className="tx-ya-bad"><XCircle size={14} /> {comments.message || "Erro ao ler comentários"}</span>;
   return (
     <Card title="Conexão com o YouTube" icon={ShieldCheck} className="tx-ya-status">
       <ul className="tx-ya-scopes">{items.map(([name, ok, desc]) => (
         <li key={name} className={ok ? "is-ok" : "is-missing"}>{ok ? <CheckCircle2 size={16} /> : <ShieldAlert size={16} />}<span><b>{name}</b><small>{desc}</small></span></li>
       ))}</ul>
-      <div className="tx-ya-comments"><MessageSquare size={14} /><span>Teste de comentários:</span>{commentLine}</div>
-      {comments?.status === "ok" && comments.sample.length > 0 && <div className="tx-ya-sample">{comments.sample.map((c, i) => <p key={i}><b>{c.author}</b> {c.text}</p>)}</div>}
       {/* Sem botões de reconectar aqui: a conexão é renovada no servidor. Se acabar de verdade, o site pede um novo login. */}
     </Card>
   );
@@ -264,7 +253,6 @@ export default function YouTubeAnalyticsView() {
   const [metric, setMetric] = useState<Metric>("views");
   const [report, setReport] = useState<ChannelAnalytics | null>(null);
   const [scopes, setScopes] = useState<GoogleScopes | null>(null);
-  const [comments, setComments] = useState<CommentsCheck | null>(null);
   const [loading, setLoading] = useState(true);
   const [fatal, setFatal] = useState<"" | "connect" | "scope" | "error">("");
   const [open, setOpen] = useState<TopVideo | null>(null);
@@ -288,19 +276,6 @@ export default function YouTubeAnalyticsView() {
   }, []);
 
   useEffect(() => { void load(days); }, [days, load]);
-
-  // Teste real de leitura de comentários nos vídeos mais recentes com comentários.
-  useEffect(() => {
-    if (!channel) return;
-    let alive = true;
-    (async () => {
-      const token = await getGoogleAccessToken();
-      const ids = channel.videos.filter((v) => v.comments > 0).map((v) => v.id);
-      const r = await checkCommentsAccess(token, ids.length ? ids : channel.videos.map((v) => v.id));
-      if (alive) setComments(r);
-    })();
-    return () => { alive = false; };
-  }, [channel]);
 
   // Acesso ao Google acabou de verdade (refresh token revogado/inexistente): pede o login do site.
   const relogin = () => requestSiteRelogin("google");
@@ -336,7 +311,7 @@ export default function YouTubeAnalyticsView() {
           <button className="tx-btn-gold" onClick={relogin}><PlayCircle size={15} />Entrar novamente no TubeX</button>
           <small>É o mesmo login do site. Seus chats e dados continuam salvos.</small>
         </section>
-        <ConnectionStatus scopes={scopes} comments={comments} />
+        <ConnectionStatus scopes={scopes} />
       </div>
     );
   }
@@ -398,7 +373,7 @@ export default function YouTubeAnalyticsView() {
         </div>
       </>}
 
-      <ConnectionStatus scopes={scopes} comments={comments} />
+      <ConnectionStatus scopes={scopes} />
       {open && <VideoPanel video={open} onClose={() => setOpen(null)} />}
     </div>
   );
