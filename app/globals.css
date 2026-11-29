@@ -1902,3 +1902,20 @@ html.tx-ai-undiscovered .tx-bottom-nav [data-tx-ai-target] svg{color:#e2b13c}
 @keyframes tx-spot-twinkle{0%,100%{transform:none}50%{transform:rotate(-8deg) scale(1.08)}}
 @media (max-width:1023px){.tx-ai-spot{padding:16px 16px 14px}.tx-ai-spot h2{font-size:16px}}
 @media (prefers-reduced-motion:reduce){.tx-ai-spot,.tx-ai-spot *,.tx-ai-spot-ring,html.tx-ai-undiscovered [data-tx-ai-target]::after{animation:none!important;opacity:1}.tx-ai-spot.is-out{opacity:0}}
+
+/* Campos legíveis em todos os temas, inclusive PIX e busca SEO. */
+html :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),select,textarea){
+  background-color:var(--tx-surface-2)!important;
+  color:var(--tx-text)!important;
+  -webkit-text-fill-color:var(--tx-text)!important;
+  caret-color:var(--tx-text);
+}
+html :is(input,textarea)::placeholder{color:var(--tx-muted)!important;opacity:1!important;-webkit-text-fill-color:var(--tx-muted)!important}
+html input.tx-input{background-color:transparent!important}
+html input:-webkit-autofill,
+html input:-webkit-autofill:hover,
+html input:-webkit-autofill:focus{
+  -webkit-text-fill-color:var(--tx-text)!important;
+  -webkit-box-shadow:0 0 0 1000px var(--tx-surface-2) inset!important;
+  caret-color:var(--tx-text);
+}

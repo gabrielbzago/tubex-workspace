@@ -50,7 +50,7 @@ export async function authedFetch(input: string, init: RequestInit = {}): Promis
   return res;
 }
 
-/** Entrar de novo com Google: o MESMO pedido do login do site (escopos que o Google já aprovou). */
+/** Entrar novamente com Google e solicitar os escopos necessários para os recursos do TubeX. */
 export async function reloginWithGoogle(email = "") {
   try { sessionStorage.setItem("tubex-pending-google-login", "1"); } catch {}
   const queryParams: Record<string, string> = { access_type: "offline", prompt: "select_account consent", include_granted_scopes: "true" };
@@ -59,7 +59,7 @@ export async function reloginWithGoogle(email = "") {
     provider: "google",
     options: {
       redirectTo: `${window.location.origin}/dashboard`,
-      scopes: "openid email profile https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly",
+      scopes: "openid email profile https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.force-ssl https://www.googleapis.com/auth/yt-analytics.readonly",
       queryParams,
     },
   });

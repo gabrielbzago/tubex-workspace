@@ -22,12 +22,13 @@ export async function POST(request: Request) {
     const body = await request.json();
     const keyword = String(body?.keyword || "").trim().slice(0, 100);
     const range = (["7d", "30d", "12m"].includes(body?.range) ? body.range : "30d") as "7d" | "30d" | "12m";
+    const property = body?.property === "google" ? "google" : "youtube";
     if (!keyword) return NextResponse.json({ error: "Palavra-chave obrigatória." }, { status: 400 });
 
     const result = await callTubeXBackend("/trends", {
       keyword,
       geo: "",
-      property: "youtube",
+      property,
       range,
     });
     const trend = getTrendSeries(result, range);
