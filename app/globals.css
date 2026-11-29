@@ -1919,3 +1919,21 @@ html input:-webkit-autofill:focus{
   -webkit-box-shadow:0 0 0 1000px var(--tx-surface-2) inset!important;
   caret-color:var(--tx-text);
 }
+/* As regras antigas de formulários da página eram mais específicas e reintroduziam
+   fundo claro/texto claro. Esta camada também cobre os campos PIX e Keyword Explorer. */
+html .tx-dashboard-content.is-page :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),select,textarea){
+  background-color:var(--tx-surface-2)!important;
+  color:var(--tx-text)!important;
+  -webkit-text-fill-color:var(--tx-text)!important;
+  caret-color:var(--tx-text)!important;
+}
+html .tx-dashboard-content.is-page input.tx-input{
+  background-color:transparent!important;
+  color:var(--tx-text)!important;
+  -webkit-text-fill-color:var(--tx-text)!important;
+}
+html .tx-dashboard-content.is-page :is(input,textarea)::placeholder{
+  color:var(--tx-muted)!important;
+  -webkit-text-fill-color:var(--tx-muted)!important;
+  opacity:1!important;
+}
