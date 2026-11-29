@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
 import { isTubeXOwner } from "@/lib/tubex-owner";
-import { buildAchievementEmail } from "@/lib/achievement-email";
+import { achievementEmailAttachments, buildAchievementEmail } from "@/lib/achievement-email";
 import { getResendFromEmail } from "@/lib/resend-config";
 
 export const runtime = "nodejs";
@@ -55,18 +55,20 @@ export async function POST(request: Request) {
     .eq("code", sample.achievement_code)
     .maybeSingle();
 
+  const attachments = await achievementEmailAttachments();
   const html = buildAchievementEmail({
     title: achievement?.title || "Conquista TubeX",
     description: achievement?.description || "Você alcançou um novo marco.",
     channel: profile?.channel_title || (ownerTest ? "Canal de demonstração" : "Seu canal"),
     value: sample.achieved_value || 0,
     channelLogo: profile?.channel_thumbnail,
+    inlineBrandLogo: attachments.length > 0,
   });
 
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from, to: [email], subject: `Sua conquista TubeX: ${achievement?.title || "novo marco"} 🏆`, html }),
+    body: JSON.stringify({ from, to: [email], subject: `Sua conquista TubeX: ${achievement?.title || "novo marco"} 🏆`, html, ...(attachments.length ? { attachments } : {}) }),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) return NextResponse.json({ error: result?.message || "email_send_failed" }, { status: 502 });
