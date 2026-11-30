@@ -67,8 +67,8 @@ async function tokenInfo(accessToken: string) {
   try {
     const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`, { cache: "no-store" });
     const d = await r.json().catch(() => ({}));
-    return { email: String(d?.email || "").toLowerCase(), scope: String(d?.scope || "") };
-  } catch { return { email: "", scope: "" }; }
+    return { email: String(d?.email || "").toLowerCase(), scope: String(d?.scope || ""), aud: String(d?.azp || d?.aud || d?.issued_to || "") };
+  } catch { return { email: "", scope: "", aud: "" }; }
 }
 
 const memory = new Map<string, { token: string; exp: number; scope: string }>();
@@ -159,9 +159,26 @@ export async function saveGoogleRefreshToken(userId: string, refreshToken: strin
  */
 export async function saveGoogleConsent(userId: string, opts: { accessToken?: string; refreshToken?: string; scopes?: string }) {
   let accessToken = String(opts.accessToken || "");
-  const refreshToken = String(opts.refreshToken || "");
+  let refreshToken = String(opts.refreshToken || "");
   let refreshStored = false;
   let error = "";
+  let clientMismatch = false;
+  // O refresh token do login vem do cliente OAuth configurado no Supabase. Se ele não for o mesmo
+  // GOOGLE_CLIENT_ID da Vercel, o Google recusa a renovação (unauthorized_client). Antes salvávamos
+  // assim mesmo e o token BOM (de um "Reconectar canal") era sobrescrito a cada login.
+  if (refreshToken && googleRefreshConfigured()) {
+    const test = await exchangeRefresh(refreshToken);
+    if (test.ok) { if (!accessToken) accessToken = test.data.access_token; }
+    else if (failReason(test.data) === "client_mismatch") {
+      clientMismatch = true;
+      const loginClient = accessToken ? (await tokenInfo(accessToken)).aud : "";
+      const suffix = (v: string) => v.replace(/\.apps\.googleusercontent\.com$/, "").slice(-6);
+      error = `client_mismatch: login usa o cliente …${suffix(loginClient) || "?"}, a Vercel usa …${suffix(process.env.GOOGLE_CLIENT_ID || "")} (${test.data?.error})`;
+      console.warn("[TubeX Google token]", error);
+      await supabaseAdmin.from(CHANNELS).update({ last_error: error.slice(0, 300) }).eq("user_id", userId);
+      refreshToken = "";
+    }
+  }
   if (refreshToken) {
     const legacy = await saveGoogleRefreshToken(userId, refreshToken, opts.scopes || "");
     refreshStored = legacy.ok;
@@ -171,24 +188,27 @@ export async function saveGoogleConsent(userId: string, opts: { accessToken?: st
     const r = await exchangeRefresh(refreshToken);
     if (r.ok) accessToken = r.data.access_token;
   }
-  if (!accessToken) return { saved: refreshStored, refreshStored, channelId: "", error };
+  if (!accessToken) return { saved: refreshStored, refreshStored, channelId: "", error, clientMismatch };
   try {
     const reg = await registerGoogleChannels(userId, accessToken, refreshToken, opts.scopes || "");
     if (refreshToken && reg.activeId) refreshStored = true;
-    return { saved: true, refreshStored, channelId: reg.activeId, error };
+    return { saved: true, refreshStored, channelId: reg.activeId, error, clientMismatch };
   } catch (e: any) {
     console.warn("[TubeX Google channels] register", e?.message);
-    return { saved: refreshStored, refreshStored, channelId: "", error: error || String(e?.message || "") };
+    return { saved: refreshStored, refreshStored, channelId: "", error: error || String(e?.message || ""), clientMismatch };
   }
 }
 
 export type RefreshResult =
   | { ok: true; accessToken: string; expiresIn: number; scope: string; channelId: string }
-  | { ok: false; reason: "not_configured" | "no_refresh_token" | "revoked" | "client_mismatch" | "error"; message: string; channelId?: string };
+  | { ok: false; reason: "not_configured" | "no_refresh_token" | "revoked" | "client_mismatch" | "bad_client_secret" | "error"; message: string; channelId?: string };
 
-/** invalid_client/unauthorized_client: o refresh token foi emitido para OUTRO cliente OAuth. */
-const failReason = (d: any): "revoked" | "client_mismatch" | "error" =>
-  d?.error === "invalid_grant" ? "revoked" : d?.error === "invalid_client" || d?.error === "unauthorized_client" ? "client_mismatch" : "error";
+/**
+ * unauthorized_client: o refresh token foi emitido para OUTRO cliente OAuth (reconectar resolve).
+ * invalid_client: o GOOGLE_CLIENT_ID/SECRET da Vercel não conferem entre si (reconectar NÃO resolve).
+ */
+const failReason = (d: any): "revoked" | "client_mismatch" | "bad_client_secret" | "error" =>
+  d?.error === "invalid_grant" ? "revoked" : d?.error === "unauthorized_client" ? "client_mismatch" : d?.error === "invalid_client" ? "bad_client_secret" : "error";
 
 /** Access token válido para o canal pedido (ou o canal ativo). */
 export async function refreshGoogleAccessToken(userId: string, channelId = ""): Promise<RefreshResult> {

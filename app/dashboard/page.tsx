@@ -1,132 +1,14 @@
 "use client";
+import AuthProvider from "@/components/auth-provider";
 
-import {
-  useEffect,
-  useState,
-} from "react";
-
-import {
-  useRouter,
-} from "next/navigation";
-
-import DashboardLayout
-from "@/components/dashboard-layout";
-
-import { supabase }
-from "@/lib/supabase";
-
+/**
+ * /dashboard usa o MESMO AuthProvider da página inicial.
+ *
+ * Antes esta página montava o DashboardLayout direto, sem o AuthProvider. Como todo login com
+ * Google volta para /dashboard, o site nunca guardava o refresh token do Google depois do login
+ * (rememberGoogleTokens), não ouvia a sessão cair e o aviso "Entrar novamente" não abria.
+ * Resultado: ~1h depois do login o acesso ao canal "caía" e pedia login de novo.
+ */
 export default function DashboardPage() {
-
-  const router =
-    useRouter();
-
-  const [user, setUser] =
-    useState<any>(null);
-
-  const [loading, setLoading] =
-    useState(true);
-
-  // =========================
-  // INIT
-  // =========================
-
-  useEffect(() => {
-
-    loadUser();
-
-  }, []);
-
-  // =========================
-  // USER
-  // =========================
-
-  async function loadUser() {
-
-    try {
-
-      const {
-        data: { session },
-      } =
-        await supabase.auth.getSession();
-
-      // SEM LOGIN
-      if (
-        !session?.user
-      ) {
-
-        router.push("/");
-
-        return;
-
-      }
-
-      // USER
-      setUser(
-        session.user
-      );
-
-    } catch (err) {
-
-      console.error(
-        err
-      );
-
-    } finally {
-
-      setLoading(false);
-
-    }
-
-  }
-
-  // =========================
-  // LOADING
-  // =========================
-
-  if (loading) {
-
-    return (
-
-      <div
-        className="
-        min-h-screen
-        bg-black
-        text-white
-        flex
-        items-center
-        justify-center
-        text-2xl
-        "
-      >
-
-        Carregando dashboard...
-
-      </div>
-
-    );
-
-  }
-
-  // =========================
-  // NO USER
-  // =========================
-
-  if (!user) {
-
-    return null;
-
-  }
-
-  // =========================
-  // DASHBOARD
-  // =========================
-
-  return (
-
-    <DashboardLayout
-      user={user}
-    />
-
-  );
-
+  return <AuthProvider />;
 }

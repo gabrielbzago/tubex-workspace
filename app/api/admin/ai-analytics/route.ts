@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { cachedOwnerReport } from "@/lib/tubex-route-cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isTubeXOwner } from "@/lib/tubex-owner";
 import { fetchEventsSince, fetchTable } from "@/lib/tubex-paged";
@@ -25,7 +26,7 @@ const CHAT_MODULES = ["ai_chat", "chat", "tubex_ai", "tubex_ai_chat", "ai", "ai_
 const MESSAGE_RE = /(chat_message|message_sent|ai_generation_completed|chat_reply|chat_response|ai_response)/i;
 const OPEN_RE = /(chat_opened|module_opened|creator_workspace_opened|session_started|opened)/i;
 
-export async function GET(request: Request) {
+async function buildReport(request: Request) {
   const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!token) return NextResponse.json({ error: "Sessão expirada." }, { status: 401 });
   const { data: auth, error: authError } = await supabaseAdmin.auth.getUser(token);
@@ -155,4 +156,10 @@ export async function GET(request: Request) {
         : []),
     ],
   }, { headers: { "Cache-Control": "private, no-store, max-age=0" } });
+}
+
+
+// Relatório pesado: reaproveita o resultado por alguns minutos (botão Atualizar manda ?fresh=1).
+export async function GET(request: Request) {
+  return cachedOwnerReport("ai-analytics", request, 3 * 60_000, buildReport);
 }

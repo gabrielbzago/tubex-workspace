@@ -154,12 +154,12 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
 
-  async function load() {
+  async function load(fresh = false) {
     setLoading(true); setError("");
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error("Sessão expirada. Entre novamente.");
-      const response = await fetch(`/api/admin/behavior?segment=${segment}`, { headers: { Authorization: `Bearer ${session.access_token}` }, cache: "no-store" });
+      const response = await fetch(`/api/admin/behavior?segment=${segment}${fresh ? "&fresh=1" : ""}`, { headers: { Authorization: `Bearer ${session.access_token}` }, cache: "no-store" });
       // A Vercel devolve texto ("An error occurred...") em timeout/500; não quebrar o JSON.parse.
       const raw = await response.text();
       let payload: any;
@@ -245,14 +245,14 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
       </div>
       <div className="flex gap-2">
         <button onClick={() => setShowGuide((v) => !v)} className="tx-btn tx-btn-secondary"><Info size={14}/> Como medimos</button>
-        <button onClick={() => void load()} className="tx-btn tx-btn-secondary"><RefreshCw size={14} className={loading ? "animate-spin" : ""}/> Atualizar</button>
+        <button onClick={() => void load(true)} className="tx-btn tx-btn-secondary"><RefreshCw size={14} className={loading ? "animate-spin" : ""}/> Atualizar</button>
       </div>
     </header>
 
     <div className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-4 py-3 text-xs leading-5 text-[var(--tx-muted)]">
       <b className="text-[var(--tx-text)]">Dois indicadores:</b> Status (Ativo, Em risco ou Inativo) mede recência do uso. Temperatura (Quente, Morno ou Frio) combina recência, frequência e sinais de compra; uso recorrente agora aquece a conta mesmo sem clique em assinar. A coluna Último uso mostra data e hora exatas.
     </div>
-    {error && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-500"><span>{error}</span><button type="button" onClick={() => void load()} className="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-bold">Tentar novamente</button></div>}
+    {error && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-500"><span>{error}</span><button type="button" onClick={() => void load(true)} className="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-bold">Tentar novamente</button></div>}
     {historyMeta?.productEventsTruncated && <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-5 text-amber-700 dark:text-amber-300">O histórico de eventos é muito grande; esta consulta usou até 20 mil eventos recentes dos últimos 180 dias para manter o painel responsivo. Algumas contas podem ter eventos fora deste recorte.</div>}
 
     {showGuide && <section className="tx-surface rounded-2xl p-5">

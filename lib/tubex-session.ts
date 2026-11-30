@@ -44,11 +44,16 @@ export async function authedFetch(input: string, init: RequestInit = {}): Promis
   const go = (token: string) => fetch(input, { ...init, headers: { ...(init.headers as Record<string, string> || {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
   let res = await go(await getSiteBearer());
   if (res.status !== 401) return res;
-  const fresh = await getSiteBearer(true);
-  if (!fresh) { requestSiteRelogin("session"); return res; }
-  res = await go(fresh);
-  if (res.status === 401) requestSiteRelogin("session");
-  return res;
+  const fresh = await getSiteBearer(true).catch(() => "");
+  if (!fresh) {
+    // Só pede login quando a sessão acabou mesmo. Falha de rede na renovação não derruba ninguém.
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) requestSiteRelogin("session");
+    return res;
+  }
+  // Com um token recém-renovado, um novo 401 é problema do servidor (ex.: Supabase lento),
+  // não da sessão: não abre o aviso de "entre novamente".
+  return go(fresh);
 }
 
 /** Entrar de novo com Google: o mesmo pedido do login do site. */

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { cachedOwnerReport } from "@/lib/tubex-route-cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isTubeXOwner } from "@/lib/tubex-owner";
 import { fetchEventsSince, fetchTable } from "@/lib/tubex-paged";
@@ -80,7 +81,7 @@ function emptyDaily(days: number) {
   return result;
 }
 
-export async function GET(request: Request) {
+async function buildReport(request: Request) {
   const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!token) return NextResponse.json({ error: "Sessão expirada." }, { status: 401 });
   const { data: auth, error: authError } = await supabaseAdmin.auth.getUser(token);
@@ -322,4 +323,10 @@ export async function GET(request: Request) {
     extensionUsers,
     recent: rows.slice(0, 100).map(row => ({ user_id: row.user_id, install_id: row.install_id, event_name: row.event_name, module: row.module, module_label: moduleLabel(row.module), created_at: row.created_at })),
   }, { headers: { "Cache-Control": "private, no-store, max-age=0" } });
+}
+
+
+// Relatório pesado: reaproveita o resultado por alguns minutos (botão Atualizar manda ?fresh=1).
+export async function GET(request: Request) {
+  return cachedOwnerReport("analytics", request, 5 * 60_000, buildReport);
 }

@@ -77,18 +77,20 @@ function UserUsageDailyChart({daily,selectedDate,onSelectDate}:{daily:UserActivi
 }
 export default function AdminAnalytics(){
  const [data,setData]=useState<Payload|null>(null),[chatData,setChatData]=useState<ChatAnalytics|null>(null),[days,setDays]=useState(30),[month,setMonth]=useState(()=>monthKey(new Date())),[selectedDate,setSelectedDate]=useState<string|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(""),[userFilter,setUserFilter]=useState(""),[chatError,setChatError]=useState("");
- // Recarrega só o Chat a cada 60s para a detecção de uso acompanhar quem está usando agora.
- async function loadChat(silent=false){
+ // Recarrega só o Chat a cada 5 min (com a aba visível). Antes era a cada 60s e cada chamada relia
+ // até 50 mil eventos no servidor: era o maior gasto de CPU da Vercel com o admin aberto.
+ async function loadChat(silent=false,fresh=false){
   try{
    const {data:{session}}=await supabase.auth.getSession();
    if(!session?.access_token) return;
-   const res=await fetch(`/api/admin/ai-analytics?days=${days}&t=${Date.now()}`,{headers:{Authorization:`Bearer ${session.access_token}`},cache:"no-store"});
+   const res=await fetch(`/api/admin/ai-analytics?days=${days}${fresh?"&fresh=1":""}`,{headers:{Authorization:`Bearer ${session.access_token}`},cache:"no-store"});
    const json=await res.json().catch(()=>({error:`Resposta inesperada (${res.status}).`}));
    if(!res.ok) throw new Error(json?.error||"Falha ao carregar o Chat.");
    setChatData(json);setChatError("");
   }catch(e:any){if(!silent)setChatError(e.message||"Não foi possível carregar os dados do Chat.");}
  }
- async function load(){
+ async function load(fresh=false){
+  const f=fresh?"&fresh=1":"";
   setLoading(true);setError("");
   // Nunca fica preso em "Carregando": cada requisição tem limite de 70s e erros aparecem na tela.
   const timed=(url:string,token:string)=>{const ctrl=new AbortController();const t=setTimeout(()=>ctrl.abort(),70000);return fetch(url,{headers:{Authorization:`Bearer ${token}`},cache:"no-store",signal:ctrl.signal}).finally(()=>clearTimeout(t));};
@@ -97,8 +99,8 @@ export default function AdminAnalytics(){
    const {data:{session}}=await supabase.auth.getSession();
    if(!session?.access_token) throw new Error("Sessão expirada. Entre novamente.");
    const [chatResult,mainResult]=await Promise.allSettled([
-    timed(`/api/admin/ai-analytics?days=${days}`,session.access_token).then(async r=>({ok:r.ok,json:await readJson(r)})),
-    timed(`/api/admin/analytics?days=${days}&month=${month}`,session.access_token).then(async r=>({ok:r.ok,json:await readJson(r)})),
+    timed(`/api/admin/ai-analytics?days=${days}${f}`,session.access_token).then(async r=>({ok:r.ok,json:await readJson(r)})),
+    timed(`/api/admin/analytics?days=${days}&month=${month}${f}`,session.access_token).then(async r=>({ok:r.ok,json:await readJson(r)})),
    ]);
    if(chatResult.status==="fulfilled"&&chatResult.value.ok){setChatData(chatResult.value.json);setChatError("");}
    else setChatError(chatResult.status==="fulfilled"?chatResult.value.json?.error||"Falha ao carregar o Chat.":"O Chat demorou demais para responder.");
@@ -109,7 +111,7 @@ export default function AdminAnalytics(){
   finally{setLoading(false);}
  }
  useEffect(()=>{load();},[days,month]);
- useEffect(()=>{const id=setInterval(()=>{if(document.visibilityState==="visible")void loadChat(true);},60000);return()=>clearInterval(id);},[days]);
+ useEffect(()=>{const id=setInterval(()=>{if(document.visibilityState==="visible")void loadChat(true);},300000);return()=>clearInterval(id);},[days]);
  const maxModule=Math.max(1,...(data?.modules||[]).map(x=>x.value));
  const openSubscriber=(accountKey:string)=>window.dispatchEvent(new CustomEvent("tubex-admin-open-subscriber",{detail:{accountKey}}));
  const visibleUserActivity=useMemo(()=>{
@@ -119,7 +121,7 @@ export default function AdminAnalytics(){
  return <div className="space-y-5">
   <div className="flex flex-wrap items-center justify-between gap-3">
    <div><p className="tx-kicker">OWNER · INTELIGÊNCIA DO PRODUTO</p><h1 className="mt-2 text-3xl font-black">TubeX <span className="tx-gold">Analytics</span></h1><p className="mt-1 text-sm text-[var(--tx-muted)]">Aquisição, ativação, retenção e uso do TubeX, comparando com o período anterior.{data?` ${number(data.totals.subscriptions)} assinaturas ativas hoje.`:""}</p></div>
-   <div className="flex flex-wrap gap-2"><select value={days} onChange={e=>{setDays(Number(e.target.value));setSelectedDate(null)}} aria-label="Período do histórico diário" className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-sm"><option value={7}>7 dias</option><option value={30}>30 dias</option><option value={60}>60 dias</option><option value={90}>90 dias</option></select><select value={month} onChange={e=>setMonth(e.target.value)} aria-label="Mês do ranking" className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-sm">{monthOptions().map((option)=><option key={option} value={option}>{monthLabel(option)}</option>)}</select><button onClick={load} className="tx-btn tx-btn-secondary"><RefreshCw size={14}/> Atualizar</button></div>
+   <div className="flex flex-wrap gap-2"><select value={days} onChange={e=>{setDays(Number(e.target.value));setSelectedDate(null)}} aria-label="Período do histórico diário" className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-sm"><option value={7}>7 dias</option><option value={30}>30 dias</option><option value={60}>60 dias</option><option value={90}>90 dias</option></select><select value={month} onChange={e=>setMonth(e.target.value)} aria-label="Mês do ranking" className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-sm">{monthOptions().map((option)=><option key={option} value={option}>{monthLabel(option)}</option>)}</select><button onClick={()=>void load(true)} className="tx-btn tx-btn-secondary"><RefreshCw size={14}/> Atualizar</button></div>
   </div>
   {error&&<div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300"><AlertTriangle className="mr-2 inline" size={16}/>{error}</div>}
   {loading?<div className="tx-surface rounded-2xl p-8 text-center text-sm">Carregando eventos...</div>:data&&<>
@@ -163,7 +165,7 @@ export default function AdminAnalytics(){
    </div>
    <>
    <section className="tx-surface rounded-2xl p-5">
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><div><p className="tx-kicker">INTELIGÊNCIA DE PRODUTO</p><h2 className="mt-1 text-xl font-black">Uso do TubeX AI Chat</h2><p className="mt-1 text-xs text-[var(--tx-muted)]">Contas autenticadas que abriram o Chat e enviaram mensagens. Site e extensão, incluindo contas sem cadastro no site. Nenhum conteúdo das conversas é armazenado neste relatório.</p></div><div className="flex flex-wrap items-center gap-2"><span className="tx-live-dot" aria-hidden="true"/><span className="text-[11px] text-[var(--tx-muted)]">{chatData?.generatedAt?`Atualizado às ${new Date(chatData.generatedAt).toLocaleTimeString("pt-BR",{timeZone:"America/Sao_Paulo",hour:"2-digit",minute:"2-digit"})}`:"Atualização automática"}</span><button type="button" onClick={()=>void loadChat()} className="tx-btn tx-btn-secondary" aria-label="Atualizar uso do Chat"><RefreshCw size={13}/></button><span className="rounded-full bg-[var(--tx-surface-2)] px-3 py-1 text-xs font-bold">Últimos {days} dias</span></div></div>
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><div><p className="tx-kicker">INTELIGÊNCIA DE PRODUTO</p><h2 className="mt-1 text-xl font-black">Uso do TubeX AI Chat</h2><p className="mt-1 text-xs text-[var(--tx-muted)]">Contas autenticadas que abriram o Chat e enviaram mensagens. Site e extensão, incluindo contas sem cadastro no site. Nenhum conteúdo das conversas é armazenado neste relatório.</p></div><div className="flex flex-wrap items-center gap-2"><span className="tx-live-dot" aria-hidden="true"/><span className="text-[11px] text-[var(--tx-muted)]">{chatData?.generatedAt?`Atualizado às ${new Date(chatData.generatedAt).toLocaleTimeString("pt-BR",{timeZone:"America/Sao_Paulo",hour:"2-digit",minute:"2-digit"})}`:"Atualização automática"}</span><button type="button" onClick={()=>void loadChat(false,true)} className="tx-btn tx-btn-secondary" aria-label="Atualizar uso do Chat"><RefreshCw size={13}/></button><span className="rounded-full bg-[var(--tx-surface-2)] px-3 py-1 text-xs font-bold">Últimos {days} dias</span></div></div>
     {chatError&&<p className="mb-3 rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs text-amber-400">{chatError}</p>}
     {(chatData?.warnings||[]).map((w)=><p key={w} className="mb-3 rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs text-amber-400">{w}</p>)}
     {chatData?<>

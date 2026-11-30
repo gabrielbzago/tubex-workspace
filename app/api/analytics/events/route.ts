@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createHash } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -49,9 +50,28 @@ type VerifiedGoogleProfile = {
   picture: string | null;
 };
 
-async function resolveIdentity(request: Request): Promise<{ userId: string | null; google: VerifiedGoogleProfile | null }> {
+type Identity = { userId: string | null; google: VerifiedGoogleProfile | null };
+
+// Cache por instância (Fluid reaproveita a instância): o mesmo token não é
+// verificado de novo no Supabase/Google a cada lote. Chave = hash do token.
+const identityCache = new Map<string, { at: number; ttl: number; value: Identity }>();
+const IDENTITY_OK_TTL = 10 * 60_000;
+const IDENTITY_FAIL_TTL = 2 * 60_000;
+
+async function resolveIdentity(request: Request): Promise<Identity> {
   const bearer = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!bearer) return { userId: null, google: null };
+  const key = createHash("sha256").update(bearer).digest("hex");
+  const hit = identityCache.get(key);
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
+  const value = await resolveIdentityUncached(bearer);
+  const ok = !!(value.userId || value.google);
+  if (identityCache.size > 2000) identityCache.clear();
+  identityCache.set(key, { at: Date.now(), ttl: ok ? IDENTITY_OK_TTL : IDENTITY_FAIL_TTL, value });
+  return value;
+}
+
+async function resolveIdentityUncached(bearer: string): Promise<Identity> {
 
   // First accept a Supabase access token (web app session).
   const { data: authData } = await supabaseAdmin.auth.getUser(bearer);
@@ -92,12 +112,19 @@ async function resolveIdentity(request: Request): Promise<{ userId: string | nul
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const events = Array.isArray(body?.events) ? body.events.slice(0,50) : [body];
+    // Sem login (sem token) o evento nunca é gravado. Responde "aceito" sem
+    // ler o corpo: as versões antigas da extensão limpam a fila e param de
+    // reenviar o mesmo lote a cada minuto (era o maior consumo de CPU).
+    const hasBearer = /^Bearer\s+\S+/i.test(request.headers.get("authorization") || "");
+    if (!hasBearer) {
+      return NextResponse.json({ success: true, accepted: 50, stored: 0 }, { headers: corsHeaders });
+    }
     const identity = await resolveIdentity(request);
     if (!identity.userId && !identity.google) {
       return NextResponse.json({ error: "unauthorized" }, { status: 401, headers: corsHeaders });
     }
+    const body = await request.json();
+    const events = Array.isArray(body?.events) ? body.events.slice(0,50) : [body];
     const userId = identity.userId;
     const rows = events.flatMap((e:any) => {
       const eventName = cleanText(e?.event_name,80);

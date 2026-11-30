@@ -167,7 +167,8 @@ export default function DashboardLayout({user}:{user:any}){
    for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i)||"";if(key.startsWith("tubex-keyword-cache-v3:"))localStorage.removeItem(key);}
   } catch {}
   try{sessionStorage.setItem("tubex-logging-out","1");localStorage.removeItem("tubex-google-rt-pending")}catch{}
-  await supabase.auth.signOut();window.location.href="/";
+  // scope local: sai só deste navegador. O padrão (global) derrubava o login em TODOS os outros aparelhos.
+  await supabase.auth.signOut({scope:"local"});window.location.href="/";
  }
  const plan=String(isOwner ? "expert" : (userData?.plan||"free")).toLowerCase();
  const displayName=userData?.name||user?.user_metadata?.full_name||user?.email?.split("@")[0]||"Creator";

@@ -189,6 +189,9 @@ function GoogleDiagnosis() {
   if (String(d.channelsTable || "").startsWith("erro") || String(d.legacyTable || "").startsWith("erro")) tips.push("Faltam as tabelas do Google no Supabase. Rode as migrations 20261127_tubex_google_tokens.sql e 20261127_tubex_google_channels.sql.");
   const refresh = d.refresh || {};
   if (!refresh.ok && refresh.reason === "client_mismatch") { tips.push("A conexão salva foi criada por outro cliente OAuth. Reconecte o canal para emitir uma nova autorização usando o OAuth do TubeX."); reconnect = true; }
+  if (!refresh.ok && refresh.reason === "bad_client_secret") tips.push("O Google recusou as credenciais do servidor (invalid_client): o GOOGLE_CLIENT_SECRET da Vercel não pertence ao GOOGLE_CLIENT_ID. Copie os dois do MESMO cliente OAuth no Google Cloud, salve no projeto tubex-workspace e faça um novo deploy. Reconectar o canal não resolve isso.");
+  const loginMismatch = (d.channels || []).map((c: any) => String(c.lastError || "")).find((e: string) => e.startsWith("client_mismatch"));
+  if (loginMismatch) tips.push(`O login com Google do site (Supabase) usa um cliente OAuth diferente do GOOGLE_CLIENT_ID da Vercel (${loginMismatch.replace(/^client_mismatch:\s*/, "")}). Use o MESMO Client ID/Secret em Supabase › Authentication › Providers › Google e na Vercel; até lá, cada login novo não renova o acesso sozinho.`);
   if (!refresh.ok && (refresh.reason === "no_refresh_token" || refresh.reason === "revoked")) { tips.push("Nenhuma renovação salva para esta conta ainda. Entre novamente no TubeX com o Google uma vez; depois fica automático."); relogin = true; }
   if (!refresh.ok && refresh.reason === "error" && refresh.message && !tips.length) tips.push(`Google respondeu: ${refresh.message}`);
   if (refresh.ok && !tips.length) return <p className="tx-ya-empty">A conexão com o Google está ok agora. Clique em “Tentar de novo”.</p>;

@@ -4,7 +4,12 @@ export async function getAuthenticatedUser(request: Request) {
   const authorization = request.headers.get("authorization") || "";
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   if (!token) return null;
-  const { data, error } = await supabaseAdmin.auth.getUser(token);
+  let { data, error } = await supabaseAdmin.auth.getUser(token);
+  // Erro de rede/5xx do Supabase não é "sessão inválida": tenta de novo uma vez antes de responder 401.
+  if (error && (!error.status || error.status >= 500)) {
+    await new Promise((r) => setTimeout(r, 300));
+    ({ data, error } = await supabaseAdmin.auth.getUser(token));
+  }
   if (error || !data.user?.id) return null;
   return data.user;
 }

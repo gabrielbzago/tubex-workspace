@@ -40,7 +40,7 @@ export default function SessionRelogin({ email, reason, onEmailLogin, onClose }:
         <button type="button" className="tx-btn-gold" onClick={() => void google()} disabled={Boolean(busy)}>{busy === "google" ? <Loader2 size={16} className="animate-spin" /> : <LogIn size={16} />}Entrar com Google</button>
         <button type="button" className="tx-relogin-ghost" onClick={() => void withEmail()} disabled={Boolean(busy)}>{busy === "email" ? <Loader2 size={15} className="animate-spin" /> : <Mail size={15} />}Entrar com e-mail e senha</button>
       </div>
-      {reason === "google" && onClose && <button type="button" className="tx-relogin-later" onClick={onClose} disabled={Boolean(busy)}>Agora não</button>}
+      {onClose && <button type="button" className="tx-relogin-later" onClick={onClose} disabled={Boolean(busy)}>Agora não</button>}
       {email && <p className="tx-relogin-email">Conta: <b>{email}</b></p>}
       {error && <p className="tx-relogin-error" role="alert">{error}</p>}
     </div>

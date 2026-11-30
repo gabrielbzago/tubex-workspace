@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { cachedOwnerReport } from "@/lib/tubex-route-cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 import { fetchAllPages } from "@/lib/tubex-paged";
@@ -161,7 +162,7 @@ function eventSurface(event: any): "Site" | "Extensão" | "Origem desconhecida" 
   return event?.install_id ? "Extensão" : "Origem desconhecida";
 }
 
-export async function GET(request: Request) {
+async function buildReport(request: Request) {
   const owner = await getOwner(request);
   if (!owner) return NextResponse.json({ error: "forbidden" }, { status: 403 });
 
@@ -559,4 +560,10 @@ export async function GET(request: Request) {
       note: "Contas antigas são recuperadas de users/Auth e históricos de cobrança. Uso por módulo só pode ser detalhado a partir da implantação de tubex_events.",
     },
   }, { headers: { "Cache-Control": "no-store" } });
+}
+
+
+// Relatório pesado: reaproveita o resultado por alguns minutos (botão Atualizar manda ?fresh=1).
+export async function GET(request: Request) {
+  return cachedOwnerReport("behavior", request, 5 * 60_000, buildReport, async (r: Request) => Boolean(await getOwner(r)));
 }

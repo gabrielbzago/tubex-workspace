@@ -24,6 +24,7 @@ export const CHANNEL_EVENT = "tubex-channel-changed";
 let mem: Cached | null = null;
 let inflight: Promise<string> | null = null;
 let remembering: Promise<void> | null = null;
+let rememberingMark = "";
 let lastServerReason = "";
 
 /**
@@ -223,6 +224,9 @@ export function rememberGoogleTokens(session: any): Promise<void> {
   // Marca pelo token do LOGIN (único a cada login); o refresh token do Google pode se repetir.
   const mark = `${userId}:${(provider || refresh).slice(-16)}:${refresh.slice(-8)}`;
   try { if (localStorage.getItem(SEEN_KEY) === mark) { localStorage.removeItem(PENDING_KEY); return Promise.resolve(); } } catch {}
+  // getSession e onAuthStateChange chamam isto quase juntos logo após o login: um envio só.
+  if (remembering && rememberingMark === mark) return remembering;
+  rememberingMark = mark;
   const job = (async () => {
     try {
       // Canal escolhido na tela do Google: descobre direto no YouTube (não depende do servidor).
@@ -240,7 +244,9 @@ export function rememberGoogleTokens(session: any): Promise<void> {
       if (chan && !loginChan) { setActiveChannelId(chan, true); writeCache(provider ? { token: provider, exp: Date.now() + 50 * 60_000, chan } : null); }
       if (chan && loginChan && chan !== loginChan) console.warn("[TubeX] servidor registrou outro canal que o do login", chan, loginChan);
       // Só marca como salvo quando o refresh token ficou guardado no servidor (ou não havia um).
-      const done = r.ok && (refresh ? d?.refreshStored === true : Boolean(chan));
+      // clientMismatch: o servidor não consegue usar este refresh token (cliente OAuth diferente).
+      // Marca como tratado para não reenviar a cada renovação da sessão.
+      const done = r.ok && (d?.clientMismatch === true || (refresh ? d?.refreshStored === true : Boolean(chan)));
       if (done) { try { localStorage.setItem(SEEN_KEY, mark); localStorage.removeItem(PENDING_KEY); } catch {} }
       else if (d?.error) console.warn("[TubeX] Google token não salvo:", d.error);
     } catch {}
