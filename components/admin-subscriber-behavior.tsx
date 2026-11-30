@@ -146,6 +146,7 @@ function TierPill({ tier, score }: { tier: Tier | null; score: number }) {
 export default function AdminSubscriberBehavior({ segment = "subscribers", selectedAccountKey }: { segment?: "subscribers" | "free"; selectedAccountKey?: string }) {
   const isFree = segment === "free";
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [historyMeta, setHistoryMeta] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -166,6 +167,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
       catch { throw new Error(response.status === 504 ? "O servidor demorou demais para responder. Clique em Atualizar para tentar de novo." : `O servidor respondeu com erro (${response.status}). Tente atualizar em instantes.`); }
       if (!response.ok) throw new Error(payload.error === "forbidden" ? "Acesso restrito ao proprietário." : "Não foi possível carregar os dados de comportamento.");
       setAccounts(payload.accounts || []);
+      setHistoryMeta(payload.meta || null);
     } catch (reason: any) { setError(reason.message || "Falha ao carregar os dados."); }
     finally { setLoading(false); }
   }
@@ -250,7 +252,8 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
     <div className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-4 py-3 text-xs leading-5 text-[var(--tx-muted)]">
       <b className="text-[var(--tx-text)]">Dois indicadores:</b> Status (Ativo, Em risco ou Inativo) mede recência do uso. Temperatura (Quente, Morno ou Frio) combina recência, frequência e sinais de compra; uso recorrente agora aquece a conta mesmo sem clique em assinar. A coluna Último uso mostra data e hora exatas.
     </div>
-    {error && <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-500">{error}</div>}
+    {error && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-500"><span>{error}</span><button type="button" onClick={() => void load()} className="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-bold">Tentar novamente</button></div>}
+    {historyMeta?.productEventsTruncated && <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-5 text-amber-700 dark:text-amber-300">O histórico de eventos é muito grande; esta consulta usou até 20 mil eventos recentes dos últimos 180 dias para manter o painel responsivo. Algumas contas podem ter eventos fora deste recorte.</div>}
 
     {showGuide && <section className="tx-surface rounded-2xl p-5">
       <h2 className="text-lg font-black">Como cada indicador é calculado</h2>
@@ -269,7 +272,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
       </div>}
     </section>}
 
-    {loading && !accounts.length ? <div className="tx-surface rounded-2xl p-10 text-center text-sm text-[var(--tx-muted)]">Carregando histórico de uso…</div> : <>
+    {loading && !accounts.length ? <div className="tx-surface rounded-2xl p-10 text-center text-sm text-[var(--tx-muted)]">Carregando histórico de uso…</div> : error && !accounts.length ? null : <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {isFree ? <>
           <Kpi title="Contas sem assinatura" value={n(accounts.length)} hint={`${n(stats.active)} ativas nos últimos 30 dias`} Icon={Users}/>

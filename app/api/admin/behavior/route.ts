@@ -92,18 +92,24 @@ async function fetchAll(table: string, columns = "*", pageSize = 1000, maxRows =
  */
 async function fetchRecentEvents() {
   const columns = "id,user_id,install_id,session_id,event_name,module,properties,created_at";
+  // O painel usa eventos recentes para recência e os eventos úteis de produto
+  // para módulos. Não varra indefinidamente a tabela nem conte ruído técnico.
+  const since = new Date(Date.now() - 180 * DAY).toISOString();
+  const excluded = "(api_request_succeeded,api_error,heartbeat,sync,sync_success,session_started)";
   let total: number | null = null;
   try {
-    const { count, error } = await supabaseAdmin.from("tubex_events").select("id", { count: "exact", head: true });
+    const { count, error } = await supabaseAdmin.from("tubex_events").select("id", { count: "estimated", head: true })
+      .gte("created_at", since).not("event_name", "in", excluded);
     if (!error && typeof count === "number") total = count;
   } catch { /* segue sem total */ }
-  const { rows, error } = await fetchAllPages(
+  const { rows, error, truncated } = await fetchAllPages(
     (from, to) => (supabaseAdmin as any).from("tubex_events").select(columns)
+      .gte("created_at", since).not("event_name", "in", excluded)
       .order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, to),
-    { maxRows: 60_000, total, concurrency: 8, timeBudgetMs: 35_000 },
+    { maxRows: 20_000, total: total ?? 20_000, concurrency: 8, timeBudgetMs: 15_000 },
   );
   if (error) console.warn("[admin behavior] tubex_events parcial:", error);
-  return rows;
+  return { rows, truncated: truncated || total === null || total > 20_000 };
 }
 
 async function fetchAuthUsers() {
@@ -166,7 +172,7 @@ export async function GET(request: Request) {
   const cutoff7 = now - 7 * DAY;
 
   // A base é reconstruída a partir de users + Auth. Não depende de eventos recentes.
-  const [userRows, authUsers, eventRows, installations, referrals, sales, aiCreditRows, cancellationRows] = await Promise.all([
+  const [userRows, authUsers, eventResult, installations, referrals, sales, aiCreditRows, cancellationRows] = await Promise.all([
     fetchAll("users", "*"),
     fetchAuthUsers(),
     fetchRecentEvents(),
@@ -176,6 +182,7 @@ export async function GET(request: Request) {
     fetchAll("tubex_ai_credit_usage", "user_id,used,updated_at"),
     fetchAll("cancellation_requests", "id,user_id,account_email,stripe_subscription_id,reason,feedback,improvement,status,created_at,completed_at,period_end"),
   ]);
+  const eventRows = eventResult.rows;
   // Último uso da IA (Chat/Thumbnail) por conta, a partir do consumo de créditos.
   const lastAiByUser = new Map<string, string>();
   for (const row of aiCreditRows) {
@@ -545,6 +552,8 @@ export async function GET(request: Request) {
       usersTableRows: userRows.length,
       authUsers: authUsers.length,
       productEvents: eventRows.length,
+      productEventWindowDays: 180,
+      productEventsTruncated: eventResult.truncated,
       installations: installations.length,
       generatedAt: new Date(now).toISOString(),
       note: "Contas antigas são recuperadas de users/Auth e históricos de cobrança. Uso por módulo só pode ser detalhado a partir da implantação de tubex_events.",
