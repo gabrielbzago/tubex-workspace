@@ -56,11 +56,9 @@ async function resolveIdentity(request: Request): Promise<{ userId: string | nul
   // First accept a Supabase access token (web app session).
   const { data: authData } = await supabaseAdmin.auth.getUser(bearer);
   if (authData.user?.id) {
-    // tubex_events.user_id / tubex_installations.user_id refer to public.users,
-    // which is not guaranteed to have a row for every Supabase Auth account.
-    const { data: profileRow, error } = await supabaseAdmin
-      .from("users").select("id").eq("id", authData.user.id).maybeSingle();
-    return { userId: !error && profileRow?.id ? String(profileRow.id) : null, google: null };
+    // Both telemetry tables reference auth.users. The verified Auth UID is the
+    // correct FK; looking it up in public.users can incorrectly discard it.
+    return { userId: String(authData.user.id), google: null };
   }
 
   // The extension uses Chrome Identity. Verify the bearer directly with Google;
@@ -75,10 +73,11 @@ async function resolveIdentity(request: Request): Promise<{ userId: string | nul
       return { userId: null, google: null };
     }
     const email = String(profile.email).trim().toLowerCase();
-    const { data: profileRow, error: profileError } = await supabaseAdmin
-      .from("users").select("id").ilike("email", email).maybeSingle();
     return {
-      userId: !profileError && profileRow?.id ? String(profileRow.id) : null,
+      // Extension identities are Google-verified and linked by install_id/email
+      // in admin analytics. Do not copy a public.users ID into an auth.users FK:
+      // legacy/profile rows may exist without a matching Auth user.
+      userId: null,
       google: {
         sub: String(profile.sub),
         email,
@@ -96,6 +95,9 @@ export async function POST(request: Request) {
     const body = await request.json();
     const events = Array.isArray(body?.events) ? body.events.slice(0,50) : [body];
     const identity = await resolveIdentity(request);
+    if (!identity.userId && !identity.google) {
+      return NextResponse.json({ error: "unauthorized" }, { status: 401, headers: corsHeaders });
+    }
     const userId = identity.userId;
     const rows = events.flatMap((e:any) => {
       const eventName = cleanText(e?.event_name,80);
@@ -152,10 +154,10 @@ export async function POST(request: Request) {
             email: identity.google!.email,
             name: identity.google!.name,
             picture: identity.google!.picture,
-            user_id: userId,
+            ...(userId ? { user_id: userId } : {}),
             extension_version: versions[0] || null,
             last_seen: new Date().toISOString(),
-          })), { onConflict: "install_id" });
+          })), { onConflict: "install_id", defaultToNull: false });
         if (installationError) {
           console.error("[TubeX analytics identity]", installationError.message);
           return NextResponse.json({ error:"identity_storage_unavailable" }, { status:503, headers:corsHeaders });
