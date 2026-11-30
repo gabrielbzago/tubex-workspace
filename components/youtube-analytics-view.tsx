@@ -7,7 +7,7 @@ import {
   ArrowUpRight, ArrowDownRight, Sparkles, ThumbsUp, Share2,
 } from "lucide-react";
 import { useChannelData } from "@/lib/tubex-youtube";
-import { getGoogleAccessToken, getGoogleScopes, googleAccessLost } from "@/lib/tubex-google-token-client";
+import { getGoogleAccessToken, getGoogleScopes, googleAccessLost, startChannelConnect } from "@/lib/tubex-google-token-client";
 import { authedFetch, requestSiteRelogin } from "@/lib/tubex-session";
 import {
   fetchChannelAnalytics, fetchVideoAnalytics, fmtDuration, AGE_LABELS, GENDER_LABELS,
@@ -173,6 +173,7 @@ function ConnectionStatus({ scopes }: { scopes: GoogleScopes | null }) {
 /* Explica em português por que o token do Google não renovou (sem expor nada sensível). */
 function GoogleDiagnosis() {
   const [d, setD] = useState<any>(null);
+  const [reconnectError, setReconnectError] = useState("");
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -183,15 +184,16 @@ function GoogleDiagnosis() {
   if (!d || d.error) return null;
   const tips: string[] = [];
   let relogin = false;
+  let reconnect = false;
   if (!d.env?.GOOGLE_CLIENT_ID || !d.env?.GOOGLE_CLIENT_SECRET) tips.push("O servidor não está lendo GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET. Confira no projeto da Vercel que serve este domínio e faça um novo deploy.");
   if (String(d.channelsTable || "").startsWith("erro") || String(d.legacyTable || "").startsWith("erro")) tips.push("Faltam as tabelas do Google no Supabase. Rode as migrations 20261127_tubex_google_tokens.sql e 20261127_tubex_google_channels.sql.");
   const refresh = d.refresh || {};
-  if (!refresh.ok && refresh.reason === "client_mismatch") tips.push("O GOOGLE_CLIENT_ID da Vercel não é o mesmo cliente OAuth usado no login Google do Supabase. Use o mesmo Client ID e Secret do Supabase (Authentication > Providers > Google).");
+  if (!refresh.ok && refresh.reason === "client_mismatch") { tips.push("A conexão salva foi criada por outro cliente OAuth. Reconecte o canal para emitir uma nova autorização usando o OAuth do TubeX."); reconnect = true; }
   if (!refresh.ok && (refresh.reason === "no_refresh_token" || refresh.reason === "revoked")) { tips.push("Nenhuma renovação salva para esta conta ainda. Entre novamente no TubeX com o Google uma vez; depois fica automático."); relogin = true; }
   if (!refresh.ok && refresh.reason === "error" && refresh.message && !tips.length) tips.push(`Google respondeu: ${refresh.message}`);
   if (refresh.ok && !tips.length) return <p className="tx-ya-empty">A conexão com o Google está ok agora. Clique em “Tentar de novo”.</p>;
   if (!tips.length) return null;
-  return <div className="tx-ya-diag"><p><AlertTriangle size={14} /> <b>O que está faltando</b></p><ul>{tips.map((t) => <li key={t}>{t}</li>)}</ul>{relogin && <button className="tx-btn-gold" onClick={() => requestSiteRelogin("google")}><PlayCircle size={15} />Entrar novamente no TubeX</button>}</div>;
+  return <div className="tx-ya-diag"><p><AlertTriangle size={14} /> <b>O que está faltando</b></p><ul>{tips.map((t) => <li key={t}>{t}</li>)}</ul>{reconnect && <><button className="tx-btn-gold" onClick={async () => { setReconnectError(""); if (!(await startChannelConnect([], "analytics"))) setReconnectError("Não foi possível iniciar a reconexão. Confira GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET no projeto da Vercel que publica este site."); }}><PlayCircle size={15} />Reconectar canal</button>{reconnectError && <p role="alert">{reconnectError}</p>}</>}{relogin && <button className="tx-btn-gold" onClick={() => requestSiteRelogin("google")}><PlayCircle size={15} />Entrar novamente no TubeX</button>}</div>;
 }
 
 /* ------------------------------ painel de vídeo ------------------------------ */
