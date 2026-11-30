@@ -129,9 +129,11 @@ function normalizePlan(value: any) {
 }
 function moduleLabel(value: string) {
   const labels: Record<string, string> = {
-    seo_explorer: "SEO Explorer", seo_search: "SEO de Pesquisa", dashboard: "Dashboard",
+    seo_explorer: "SEO Explorer", seo_search: "SEO de Pesquisa", youtube_analytics: "Analytics do YouTube",
+    intelligence_center: "Otimizar vídeos", achievements: "Conquistas", affiliate: "Afiliados",
+    account: "Conta e assinatura", support: "Suporte", research: "Pesquisa", dashboard: "Dashboard",
     creator_workspace: "Área do Criador", billing: "Planos e pagamentos", keyword: "Palavras-chave",
-    keyword_explorer: "Keyword Explorer", analytics: "Analytics", ai: "Inteligência Artificial",
+    keyword_explorer: "Keyword Explorer", analytics: "Analytics", ai: "Inteligência Artificial", ai_chat: "TubeX AI Chat",
     video_editor: "Editor de vídeo", title_ai: "Gerador de títulos", thumbnail_ai: "Gerador de thumbnails",
     tags_editor: "Editor de tags", description_ai: "Gerador de descrição",
   };
@@ -145,6 +147,12 @@ function eventLabel(name: string) {
     payment_failed: "Pagamento recusado", quota_limit_reached: "Limite atingido",
   };
   return labels[name] || name.replace(/[_-]+/g, " ");
+}
+function eventSurface(event: any): "Site" | "Extensão" | "Origem desconhecida" {
+  const source = str(event?.properties?.source).toLowerCase();
+  if (/extension|chrome|tubex_extension/.test(source)) return "Extensão";
+  if (/web|site|dashboard/.test(source) || str(event?.install_id).startsWith("web-")) return "Site";
+  return event?.install_id ? "Extensão" : "Origem desconhecida";
 }
 
 export async function GET(request: Request) {
@@ -288,11 +296,14 @@ export async function GET(request: Request) {
     const loginEvents = events.filter((e) => /login|auth_login/i.test(str(e.event_name)));
     const usage30 = resourceEvents.filter((e) => ms(e.created_at) >= cutoff30);
     const usage7 = resourceEvents.filter((e) => ms(e.created_at) >= cutoff7);
-    const moduleMap = new Map<string, { key: string; name: string; count: number; lastUsedAt: string }>();
+    const moduleMap = new Map<string, { key: string; name: string; count: number; lastUsedAt: string; siteCount: number; extensionCount: number; unknownSourceCount: number }>();
     for (const event of resourceEvents) {
       const key = str(event.module || event.event_name || "outro");
-      const current = moduleMap.get(key) || { key, name: moduleLabel(key), count: 0, lastUsedAt: str(event.created_at) };
+      const current = moduleMap.get(key) || { key, name: moduleLabel(key), count: 0, lastUsedAt: str(event.created_at), siteCount: 0, extensionCount: 0, unknownSourceCount: 0 };
       current.count += 1;
+      if (eventSurface(event) === "Site") current.siteCount += 1;
+      else if (eventSurface(event) === "Extensão") current.extensionCount += 1;
+      else current.unknownSourceCount += 1;
       if (ms(event.created_at) > ms(current.lastUsedAt)) current.lastUsedAt = str(event.created_at);
       moduleMap.set(key, current);
     }
@@ -503,6 +514,14 @@ export async function GET(request: Request) {
       actions30,
       highUse: actions30 >= 30,
       modules,
+      usageTimeline: [...resourceEvents].sort((a, b) => ms(b.created_at) - ms(a.created_at)).slice(0, 200).map((event) => ({
+        at: str(event.created_at),
+        eventName: str(event.event_name),
+        label: eventLabel(str(event.event_name)),
+        module: moduleLabel(str(event.module || event.event_name || "outro")),
+        surface: eventSurface(event),
+        sessionId: str(event.session_id) || null,
+      })),
       sessions: sessions.slice(0, 30),
       paymentJourney: paymentEvents,
       _hasResourceEvents: resourceEvents.length > 0,

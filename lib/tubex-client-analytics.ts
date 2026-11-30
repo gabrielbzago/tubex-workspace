@@ -6,10 +6,10 @@ async function getSessionId(session: Session) {
 }
 
 export async function recordWebProductEvent(session: Session | null, eventName: string, module: string, properties: Record<string, unknown> = {}) {
-  if (!session?.access_token || !session.user.id || typeof window === "undefined") return;
+  if (!session?.access_token || !session.user.id || typeof window === "undefined") return false;
   try {
     const sessionId = await getSessionId(session);
-    await fetch("/api/analytics/events", {
+    const response = await fetch("/api/analytics/events", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
       body: JSON.stringify({
@@ -22,8 +22,10 @@ export async function recordWebProductEvent(session: Session | null, eventName: 
       }),
       keepalive: true,
     });
+    return response.ok;
   } catch {
     // Analytics should not block a successful sign-in.
+    return false;
   }
 }
 
@@ -35,6 +37,8 @@ export async function recordInitialDashboardOpen(session: Session | null) {
   if (!session?.user.id || typeof window === "undefined") return;
   const key = `tubex-dashboard-open-recorded:${session.user.id}`;
   if (sessionStorage.getItem(key)) return;
-  sessionStorage.setItem(key, "1");
-  await recordWebProductEvent(session, "module_opened", "dashboard");
+  sessionStorage.setItem(key, "pending");
+  const saved = await recordWebProductEvent(session, "module_opened", "dashboard");
+  if (saved) sessionStorage.setItem(key, "1");
+  else sessionStorage.removeItem(key);
 }
