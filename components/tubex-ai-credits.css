@@ -83,3 +83,57 @@
 .tx-saas-shell .tx-ai-message.is-typing .tx-ai-markdown>div:last-child::after{display:none}
 @keyframes tx-ai-caret-soft{0%,100%{opacity:1}50%{opacity:.25}}
 @media (prefers-reduced-motion:reduce){.tx-saas-shell .tx-ai-message.is-typing .tx-ai-markdown>:last-child::after{animation:none}}
+
+/* ── v19 (2026-12-01): loja com seleção + botão de pagar, thumbnail dentro da conversa, status ao vivo ── */
+.tx-credit-sub{margin-top:4px;font-size:12.5px;color:var(--tx-muted)}
+.tx-credit-meter{display:block;height:4px;margin:7px 0 5px;border-radius:99px;background:color-mix(in srgb,var(--tx-text) 8%,transparent);overflow:hidden}
+.tx-credit-meter span{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#e9b93a,#f7d774);transition:width .6s cubic-bezier(.2,.8,.2,1)}
+.tx-credit-pack{user-select:none;-webkit-user-select:none}
+.tx-credit-check{position:absolute;top:12px;right:12px;display:grid;place-items:center;width:18px;height:18px;border-radius:99px;border:1.5px solid var(--tx-border);color:#1a1405;transition:background .18s ease,border-color .18s ease,transform .18s ease}
+.tx-credit-pack.is-selected{border-color:var(--tx-accent,#f2c94c)!important;box-shadow:0 0 0 1px var(--tx-accent,#f2c94c),0 16px 34px -20px color-mix(in srgb,var(--tx-accent,#f2c94c) 70%,transparent)}
+.tx-credit-pack.is-selected .tx-credit-check{background:linear-gradient(180deg,#f7d774,#e9b93a);border-color:transparent;transform:scale(1.05)}
+.tx-credit-pack.is-featured .tx-credit-check{top:16px}
+.tx-credit-pay{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:46px;padding:0 16px;border:0;border-radius:13px;background:linear-gradient(180deg,#f7d774,#e3b23c);color:#1a1405;font-size:14px;font-weight:800;cursor:pointer;box-shadow:0 14px 30px -16px rgba(242,201,76,.75),inset 0 1px 0 rgba(255,255,255,.45);transition:transform .18s ease,box-shadow .18s ease,filter .18s ease}
+.tx-credit-pay:hover:not(:disabled){transform:translateY(-1px);filter:brightness(1.04);box-shadow:0 18px 36px -16px rgba(242,201,76,.85),inset 0 1px 0 rgba(255,255,255,.45)}
+.tx-credit-pay:active:not(:disabled){transform:translateY(0) scale(.99)}
+.tx-credit-pay:disabled{cursor:wait;opacity:.8}
+.tx-credit-error{padding:9px 12px;border-radius:11px;border:1px solid rgba(248,113,113,.35);background:rgba(248,113,113,.08);color:#fca5a5;font-size:12.5px;animation:txCreditIn .25s ease}
+.tx-credit-howto{border:1px solid var(--tx-border);border-radius:13px;background:var(--tx-surface-2);padding:0 12px}
+.tx-credit-howto summary{cursor:pointer;list-style:none;padding:11px 0;font-size:12.5px;font-weight:700;color:var(--tx-text)}
+.tx-credit-howto summary::-webkit-details-marker{display:none}
+.tx-credit-howto summary::after{content:"+";float:right;color:var(--tx-muted);transition:transform .2s ease}
+.tx-credit-howto[open] summary::after{transform:rotate(45deg)}
+.tx-credit-howto-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding-bottom:8px}
+.tx-credit-howto-grid p{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--tx-muted);margin-bottom:6px}
+.tx-credit-howto-grid li{display:flex;justify-content:space-between;gap:8px;padding:4px 0;font-size:12.5px;border-bottom:1px dashed color-mix(in srgb,var(--tx-border) 80%,transparent)}
+.tx-credit-howto-grid li b{font-variant-numeric:tabular-nums}
+.tx-credit-howto-grid li.is-current{color:var(--tx-accent,#f2c94c)}
+.tx-credit-howto>small{display:block;padding-bottom:11px;font-size:11.5px;color:var(--tx-muted)}
+@media (max-width:760px){
+  .tx-credit-check{top:50%;right:auto;left:10px;transform:translateY(-50%)}
+  .tx-credit-pack.is-selected .tx-credit-check{transform:translateY(-50%) scale(1.05)}
+  .tx-credit-pack.is-featured .tx-credit-check{top:50%}
+  .tx-credit-pack{padding-left:36px}
+  .tx-credit-howto-grid{grid-template-columns:1fr}
+}
+
+/* Thumbnail dentro da conversa */
+.tx-saas-shell .tx-ai-generated.tx-ai-generated-inline,.tx-ai-generated.tx-ai-generated-inline{margin:10px 0 2px;max-width:560px;border-color:color-mix(in srgb,var(--tx-accent,#f2c94c) 24%,var(--tx-border));box-shadow:0 22px 50px -30px rgba(0,0,0,.7);animation:txCreditIn .45s cubic-bezier(.2,.8,.2,1)}
+.tx-ai-generated-inline img{aspect-ratio:3/2;object-fit:cover}
+.tx-ai-generated-inline figcaption{display:flex;gap:6px;padding:8px;border-top:1px solid var(--tx-border)}
+.tx-ai-generated-inline figcaption button{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;border-radius:10px;border:1px solid var(--tx-border);background:var(--tx-surface-2);color:var(--tx-text);font-size:12.5px;font-weight:700;cursor:pointer;transition:border-color .18s ease,transform .18s ease}
+.tx-ai-generated-inline figcaption button:first-child{background:linear-gradient(180deg,#f7d774,#e3b23c);border-color:transparent;color:#1a1405}
+.tx-ai-generated-inline figcaption button:hover{transform:translateY(-1px);border-color:color-mix(in srgb,var(--tx-accent,#f2c94c) 50%,var(--tx-border))}
+.tx-ai-image-pending{display:flex;flex-direction:column;gap:8px;width:min(420px,100%)}
+.tx-ai-image-shimmer{display:grid;place-items:center;aspect-ratio:3/2;border-radius:14px;border:1px solid var(--tx-border);color:var(--tx-accent,#f2c94c);background:linear-gradient(110deg,var(--tx-surface) 30%,color-mix(in srgb,var(--tx-accent,#f2c94c) 10%,var(--tx-surface-2)) 50%,var(--tx-surface) 70%);background-size:220% 100%;animation:txShimmer 1.6s linear infinite}
+.tx-ai-image-shimmer svg{animation:txFloat 2.4s ease-in-out infinite}
+.tx-ai-image-pending small{font-size:12px;color:var(--tx-muted);font-variant-numeric:tabular-nums}
+.tx-ai-image-pending small span{opacity:.7}
+@keyframes txShimmer{to{background-position:-120% 0}}
+@keyframes txFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+
+/* Status ao vivo do "pensando" (troca de texto suave) */
+.tx-saas-shell .tx-ai-thinking small,.tx-ai-thinking small{font-size:12px;animation:txPhaseIn .3s ease}
+@keyframes txPhaseIn{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+.tx-ai-ref-thumb{animation:txCreditIn .3s cubic-bezier(.2,.8,.2,1)}
+@media (prefers-reduced-motion:reduce){.tx-ai-image-shimmer,.tx-ai-image-shimmer svg,.tx-ai-generated-inline,.tx-ai-thinking small{animation:none}}

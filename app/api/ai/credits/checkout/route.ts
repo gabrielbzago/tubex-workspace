@@ -29,10 +29,13 @@ export async function POST(request: Request) {
     }
 
     const email = String(user.email || "").trim().toLowerCase();
-    const appUrl =
+    // Volta para o mesmo domínio em que a pessoa está (tubexai.com.br, preview da Vercel ou localhost).
+    const origin = request.headers.get("origin") || "";
+    const trustedOrigin = /^https:\/\/([a-z0-9-]+\.)*(tubexai\.com\.br|tubex\.app\.br|vercel\.app)$|^http:\/\/localhost(:\d+)?$/i.test(origin) ? origin : "";
+    const appUrl = (trustedOrigin ||
       process.env.NEXT_PUBLIC_APP_URL ||
       process.env.APP_URL ||
-      (process.env.NODE_ENV === "development" ? "http://localhost:3000" : "https://tubex.app.br");
+      (process.env.NODE_ENV === "development" ? "http://localhost:3000" : "https://tubexai.com.br")).replace(/\/$/, "");
 
     const metadata: Record<string, string> = {
       kind: "ai_credit_pack",
@@ -73,6 +76,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ url: session.url });
   } catch (error: any) {
     console.error("[TubeX AI] Falha ao criar checkout de créditos:", error);
-    return NextResponse.json({ error: error?.message || "Não foi possível abrir o pagamento." }, { status: 500 });
+    const message = String(error?.message || "");
+    const friendly = /STRIPE_SECRET_KEY/.test(message)
+      ? "Pagamento indisponível no momento (Stripe não configurada). Avise o suporte."
+      : "Não foi possível abrir o pagamento agora. Tente novamente em instantes.";
+    return NextResponse.json({ error: friendly, detail: message.slice(0, 200) }, { status: 500 });
   }
 }

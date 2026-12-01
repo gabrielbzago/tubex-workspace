@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { cachedOwnerReport } from "@/lib/tubex-route-cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isTubeXOwner } from "@/lib/tubex-owner";
-import { fetchEventsSince, fetchTable } from "@/lib/tubex-paged";
+import { fetchAllPages, fetchEventsSince, fetchTable } from "@/lib/tubex-paged";
 import { aiMonthKey } from "@/lib/tubex-ai-credits";
 import { listAuthUsers } from "@/lib/tubex-auth-users";
 
@@ -40,7 +40,7 @@ async function buildReport(request: Request) {
   const monthKey = aiMonthKey();
 
   // Paginado: o Supabase devolve no máximo 1.000 linhas por requisição.
-  const [eventResult, installResult, userResult, creditResult, authUsers] = await Promise.all([
+  const [eventResult, installResult, userResult, creditResult, authUsers, logResult] = await Promise.all([
     // Filtra localmente: o filtro .or() anterior descartava eventos de Chat em
     // instalações que usavam aliases de módulo/evento diferentes.
     fetchEventsSince(since, "id,user_id,install_id,session_id,event_name,module,properties,created_at", undefined, 50_000),
@@ -48,6 +48,11 @@ async function buildReport(request: Request) {
     fetchTable("users", "id,email,name,plan"),
     supabaseAdmin.from("tubex_ai_credit_usage").select("user_id,used,updated_at").eq("month_key", monthKey).gt("used", 0).limit(1000),
     listAuthUsers().catch(() => []),
+    // Registro direto de cada pedido à IA (sucesso/falha). Sem a migração, vem vazio.
+    fetchAllPages((from, to) => supabaseAdmin.from("tubex_ai_chat_log")
+      .select("user_id,email,kind,ok,code,credits,created_at").gte("created_at", since)
+      .order("created_at", { ascending: false }).range(from, to), { maxRows: 30_000, timeBudgetMs: 12_000 })
+      .catch(() => ({ rows: [], error: "indisponível", truncated: false })),
   ]);
   if (eventResult.error) return NextResponse.json({ error: eventResult.error }, { status: 500 });
 
@@ -64,6 +69,7 @@ async function buildReport(request: Request) {
     user_id: string; name: string | null; email: string | null; plan: string; site: boolean;
     sources: Set<string>; opens: number; messages: number; credits: number; monthCredits: number;
     sessions: Set<string>; last_used: string | null;
+    logOk: number; logFailed: number; lastError: string | null;
   };
   const accounts = new Map<string, Account>();
 
@@ -90,6 +96,7 @@ async function buildReport(request: Request) {
         site: Boolean(authUser || siteUser),
         sources: new Set(), opens: 0, messages: 0, credits: 0, monthCredits: 0,
         sessions: new Set(), last_used: null,
+        logOk: 0, logFailed: 0, lastError: null,
       });
     }
     return accounts.get(key)!;
@@ -127,10 +134,20 @@ async function buildReport(request: Request) {
     }
   }
 
+  for (const row of (logResult.error ? [] : logResult.rows) as any[]) {
+    const acc = resolve({ user_id: row.user_id, email: row.email });
+    if (!acc) continue;
+    acc.sources.add("site");
+    if (row.ok) acc.logOk += 1;
+    else { acc.logFailed += 1; if (!acc.lastError) acc.lastError = row.code || "erro"; }
+    touch(acc, row.created_at);
+  }
+
   const list = [...accounts.values()]
     .map((a) => ({
       user_id: a.user_id, name: a.name, email: a.email, plan: a.plan, site: a.site,
-      sources: [...a.sources], opens: Math.max(a.opens, a.sessions.size), messages: a.messages,
+      sources: [...a.sources], opens: Math.max(a.opens, a.sessions.size), messages: Math.max(a.messages, a.logOk),
+      failures: a.logFailed, last_error: a.lastError,
       credits: Math.max(a.credits, a.monthCredits), month_credits: a.monthCredits, last_used: a.last_used,
     }))
     .sort((a, b) => b.messages - a.messages || String(b.last_used).localeCompare(String(a.last_used)));
@@ -143,6 +160,7 @@ async function buildReport(request: Request) {
       messages: list.reduce((sum, u) => sum + u.messages, 0),
       opens: list.reduce((sum, u) => sum + u.opens, 0),
       credits: list.reduce((sum, u) => sum + u.credits, 0),
+      failures: list.reduce((sum, u) => sum + u.failures, 0),
     },
     users: list,
     recent: (eventResult.rows as any[]).slice(0, 80).map((event) => ({
@@ -151,6 +169,7 @@ async function buildReport(request: Request) {
     })),
     warnings: [
       ...(creditResult.error ? [`Créditos do mês indisponíveis: ${creditResult.error.message}`] : []),
+      ...(logResult.error ? ["Registro de pedidos da IA indisponível: rode a migração 20261201_tubex_ai_chat_log.sql no Supabase."] : []),
       ...(list.some((u) => u.month_credits > 0) && !list.some((u) => u.messages > 0 || u.opens > 0)
         ? ["Há créditos consumidos mas nenhum evento do Chat gravado. Os eventos passam a ser registrados a partir desta versão; se continuar em 0, procure por \"[TubeX AI analytics]\" nos logs da Vercel."]
         : []),

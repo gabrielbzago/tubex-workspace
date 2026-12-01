@@ -3,11 +3,14 @@ import { getAuthenticatedUser } from "@/lib/tubex-backend";
 import { resolveAccountPlan } from "@/lib/tubex-plan";
 import { AI_CREDIT_LIMITS, AI_CREDIT_COSTS, buildQuota, reserveCredits, releaseCredits, type CreditReservation } from "@/lib/tubex-ai-credits";
 import { AI_UPGRADE_PATH } from "@/lib/tubex-ai-packs";
+import { logAIChat } from "@/lib/tubex-ai-log";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+// Geração com referência pode passar de 60s; o navegador espera até ~115s.
+export const maxDuration = 120;
 
 export async function POST(request: Request) {
+  const startedAt = Date.now();
   const user = await getAuthenticatedUser(request);
   if (!user) return NextResponse.json({ error: "Sessão expirada. Entre novamente." }, { status: 401 });
   const apiKey = process.env.OPENAI_API_KEY;
@@ -28,9 +31,9 @@ export async function POST(request: Request) {
       const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/);
       if (!match) return NextResponse.json({ error: "Uma imagem de referência não é PNG, JPG ou WebP válido." }, { status: 400 });
       const bytes = Buffer.from(match[2], "base64");
-      if (!bytes.length || bytes.length > 1_500_000) return NextResponse.json({ error: "Cada imagem de referência deve ter até 1,5 MB." }, { status: 400 });
+      if (!bytes.length || bytes.length > 2_000_000) return NextResponse.json({ error: "Uma imagem de referência ficou grande demais mesmo depois de reduzida. Tente outra imagem." }, { status: 400 });
       totalReferenceBytes += bytes.length;
-      if (totalReferenceBytes > 3_000_000) return NextResponse.json({ error: "O tamanho total das referências não pode passar de 3 MB." }, { status: 400 });
+      if (totalReferenceBytes > 3_200_000) return NextResponse.json({ error: "As referências somadas ficaram grandes demais. Remova uma imagem e tente de novo." }, { status: 400 });
       imageInputs.push({ image_url: dataUrl });
     }
 
@@ -41,6 +44,7 @@ export async function POST(request: Request) {
     const attempt = await reserveCredits(user.id, cost, limit);
     if (!attempt.allowed) {
       const quota = buildQuota(plan, attempt.used, attempt.packBalance, { cost });
+      await logAIChat(user, { kind: "thumbnail", ok: false, code: "AI_CREDITS_EXHAUSTED", action: "thumbnail", durationMs: Date.now() - startedAt });
       return NextResponse.json({
         error: `Seus créditos são insuficientes para gerar uma thumbnail. A geração custa ${cost} créditos e você tem ${quota.remaining} disponíveis. Compre um pacote de créditos ou faça upgrade para continuar.`,
         upgradeRequired: true,
@@ -56,32 +60,43 @@ export async function POST(request: Request) {
     const imagePrompt = `Crie uma thumbnail profissional para YouTube, proporção horizontal 16:9, resolução alta, composição cinematográfica, leitura imediata em tela pequena, foco visual único, contraste forte e acabamento premium. Evite excesso de elementos, marcas d'água, logotipos inventados e textos longos. Se houver texto solicitado, escreva exatamente e corretamente em português. ${imageInputs.length ? "Use as imagens anexadas como referência visual de estilo, personagem ou composição; inspire-se nelas sem copiar elementos que o usuário não pediu." : ""} Brief: ${brief}. ${channel}`;
     const hasReferences = imageInputs.length > 0;
     const generationAbort = new AbortController();
-    const generationTimeout = setTimeout(() => generationAbort.abort(), 50_000);
+    const generationTimeout = setTimeout(() => generationAbort.abort(), 110_000);
     let response: Response;
     try {
       response = await fetch(`https://api.openai.com/v1/images/${hasReferences ? "edits" : "generations"}`, {
         method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(hasReferences ? { images: imageInputs } : {}), model: "gpt-image-2.5-flare", prompt: imagePrompt, size: "1536x1024", quality: "medium", n: 1 }),
+        body: JSON.stringify({ ...(hasReferences ? { images: imageInputs } : {}), model: "gpt-image-2.5-flare", prompt: imagePrompt, size: "1536x1024", quality: "medium", output_format: "jpeg", output_compression: 90, n: 1 }),
         cache: "no-store", signal: generationAbort.signal,
       });
     } catch (error: any) {
-      if (generationAbort.signal.aborted) throw new Error("A geração excedeu o tempo limite. Tente novamente; os créditos reservados serão devolvidos.");
+      if (generationAbort.signal.aborted) throw new Error("A geração demorou mais que o normal.");
       throw error;
     } finally { clearTimeout(generationTimeout); }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       await releaseCredits(user.id, reservation); reserved = false;
-      return NextResponse.json({ error: data?.error?.message || `Falha ao gerar imagem (${response.status}). Os créditos foram devolvidos.` }, { status: response.status });
+      const providerMessage = String(data?.error?.message || "");
+      console.error("[TubeX AI thumbnail]", response.status, providerMessage.slice(0, 300));
+      await logAIChat(user, { kind: "thumbnail", ok: false, code: `OPENAI_${response.status}`, action: "thumbnail", durationMs: Date.now() - startedAt });
+      const friendly = /safety|moderation|policy|rejected/i.test(providerMessage)
+        ? "Esse pedido foi bloqueado pelo filtro de segurança do gerador de imagens. Ajuste a descrição (evite pessoas reais, marcas ou conteúdo sensível) e tente de novo. Seus créditos foram devolvidos."
+        : response.status === 429
+          ? "O gerador de imagens está ocupado agora. Tente de novo em alguns segundos; seus créditos foram devolvidos."
+          : "Não foi possível gerar a thumbnail agora. Seus créditos foram devolvidos; tente novamente.";
+      return NextResponse.json({ error: friendly }, { status: response.status === 429 ? 503 : 502 });
     }
     const b64 = data?.data?.[0]?.b64_json;
     if (!b64) throw new Error("O serviço não retornou a imagem.");
     reserved = false;
+    await logAIChat(user, { kind: "thumbnail", ok: true, action: "thumbnail", model: "gpt-image", credits: cost, durationMs: Date.now() - startedAt });
     return NextResponse.json({
-      image: `data:image/png;base64,${b64}`,
+      image: `data:image/jpeg;base64,${b64}`,
       quota: buildQuota(plan, attempt.used, attempt.packBalance, { cost, action: "thumbnail" }),
     });
   } catch (error: any) {
     if (reserved) { try { await releaseCredits(user.id, reservation); } catch {} }
-    return NextResponse.json({ error: `${error?.message || "Não foi possível gerar a thumbnail."} Se houve falha na geração, os créditos reservados foram devolvidos.` }, { status: 500 });
+    console.error("[TubeX AI thumbnail]", error?.message || error);
+    await logAIChat(user, { kind: "thumbnail", ok: false, code: "THUMBNAIL_FAILED", action: "thumbnail", durationMs: Date.now() - startedAt });
+    return NextResponse.json({ error: `${error?.message || "Não foi possível gerar a thumbnail."} Os créditos reservados foram devolvidos.` }, { status: 500 });
   }
 }

@@ -13,9 +13,10 @@ import {
   ArrowDown, Trash2, Menu, Coins, Crown, ShieldCheck
 } from "lucide-react";
 import { AI_CREDIT_PACKS, AI_UPGRADE_PATH, formatBRL } from "@/lib/tubex-ai-packs";
+import { compressImage, isSupportedImage, type CompressedImage } from "@/lib/tubex-image-compress";
 import "./tubex-ai-credits.css";
 
-type Message = { role: "user" | "assistant"; content: string };
+type Message = { role: "user" | "assistant"; content: string; image?: string; kind?: "thumbnail" };
 type ChatSession = { id: string; title: string; updatedAt: number; messages: Message[] };
 type Mode = "fast" | "deep";
 type ChannelVideo = { id: string; title: string; thumbnail: string; publishedAt: string; views: number; likes: number; comments: number; tags?: string[]; description?: string };
@@ -25,53 +26,82 @@ type UpgradeOffer = { plan: string; label: string; credits: number } | null;
 
 function fmt(n: number) { return Number(n || 0).toLocaleString("pt-BR"); }
 
-function ThumbnailReferencePreview({ file, onRemove, disabled }: { file: File; onRemove: () => void; disabled: boolean }) {
-  const [src, setSrc] = useState("");
-  useEffect(() => {
-    const url = URL.createObjectURL(file);
-    setSrc(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-  return <span className="relative h-16 w-20 overflow-hidden rounded-lg border border-[var(--tx-border)] bg-black/20">
-    {src && <img src={src} alt={file.name} className="h-full w-full object-cover"/>}
+function ThumbnailReferencePreview({ file, onRemove, disabled }: { file: CompressedImage; onRemove: () => void; disabled: boolean }) {
+  return <span className="tx-ai-ref-thumb relative h-16 w-20 overflow-hidden rounded-lg border border-[var(--tx-border)] bg-black/20">
+    <img src={file.dataUrl} alt={file.name} className="h-full w-full object-cover"/>
     <button type="button" onClick={onRemove} disabled={disabled} aria-label={`Remover ${file.name}`} className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white"><X size={11}/></button>
   </span>;
 }
 
+/** Custo de cada ação, mostrado na loja para o assinante entender o consumo. */
+const CREDIT_COST_TABLE: [string, string][] = [
+  ["Pergunta rápida", "1"], ["Análise profunda", "3"], ["Títulos", "3"], ["Descrição", "1"], ["Roteiro", "5"], ["Thumbnail", "100"],
+];
+const PLAN_ALLOWANCES: [string, number][] = [["Free", 150], ["Start", 600], ["Pro", 2000], ["Expert", 6000]];
+
 /** Loja de créditos: pacotes avulsos + upgrade de plano. Usada inline (créditos esgotados) e no modal. */
-function CreditStore({ quota, packs, upgrade, buying, onBuy, compact = false }: {
-  quota: AIQuota | null; packs: CreditPack[]; upgrade: UpgradeOffer; buying: string; onBuy: (id: string) => void; compact?: boolean;
+function CreditStore({ quota, packs, upgrade, buying, onBuy, error, compact = false }: {
+  quota: AIQuota | null; packs: CreditPack[]; upgrade: UpgradeOffer; buying: string; onBuy: (id: string) => void; error?: string; compact?: boolean;
 }) {
   const planRemaining = quota ? quota.planRemaining ?? Math.max(0, quota.limit - quota.used) : 0;
+  const isOwner = quota?.plan === "owner";
+  const [selected, setSelected] = useState(() => packs.find(p => p.highlight === "Mais escolhido")?.id || packs[0]?.id || "");
+  const chosen = packs.find(p => p.id === selected) || packs[0];
+  const usedPct = quota && quota.limit ? Math.min(100, Math.round((quota.used / quota.limit) * 100)) : 0;
   return (
     <div className={`tx-credit-store ${compact ? "is-compact" : ""}`}>
       {quota && (
         <div className="tx-credit-balance">
-          <div><small>Franquia {quota.planLabel}</small><b>{fmt(planRemaining)}<span> / {fmt(quota.limit)}</span></b><em>renova todo mês</em></div>
-          <div><small>Pacotes</small><b>{fmt(quota.packBalance || 0)}</b><em>não expiram</em></div>
+          <div>
+            <small>{isOwner ? "Conta admin (owner)" : `Plano ${quota.planLabel}`} · mês</small>
+            <b>{fmt(planRemaining)}<span> de {fmt(quota.limit)}</span></b>
+            <i className="tx-credit-meter" aria-hidden><span style={{ width: `${100 - usedPct}%` }}/></i>
+            <em>{isOwner ? "franquia interna de testes" : "renova todo dia 1"}</em>
+          </div>
+          <div><small>Créditos extras</small><b>{fmt(quota.packBalance || 0)}</b><em>não expiram · usados depois do plano</em></div>
         </div>
       )}
-      <div className="tx-credit-packs">
-        {packs.map(pack => (
-          <button key={pack.id} type="button" onClick={() => onBuy(pack.id)} disabled={!!buying} className={`tx-credit-pack ${pack.highlight ? "is-featured" : ""}`}>
-            {pack.highlight && <span className="tx-credit-badge">{pack.highlight}</span>}
-            <span className="tx-credit-pack-icon"><Coins size={16}/></span>
-            <span className="tx-credit-pack-body">
-              <b>{fmt(pack.credits)} créditos</b>
-              <small>{pack.name} · ≈ {fmt(pack.credits)} respostas rápidas</small>
-            </span>
-            <span className="tx-credit-price">{buying === pack.id ? <LoaderCircle size={15} className="animate-spin"/> : formatBRL(pack.amountCents)}</span>
-          </button>
-        ))}
+      <div className="tx-credit-packs" role="radiogroup" aria-label="Escolha um pacote de créditos">
+        {packs.map(pack => {
+          const isOn = chosen?.id === pack.id;
+          return (
+            <button key={pack.id} type="button" role="radio" aria-checked={isOn} onClick={() => setSelected(pack.id)} onDoubleClick={() => onBuy(pack.id)} disabled={!!buying} className={`tx-credit-pack ${pack.highlight ? "is-featured" : ""} ${isOn ? "is-selected" : ""}`}>
+              {pack.highlight && <span className="tx-credit-badge">{pack.highlight}</span>}
+              <span className="tx-credit-check" aria-hidden>{isOn && <Check size={12}/>}</span>
+              <span className="tx-credit-pack-icon"><Coins size={16}/></span>
+              <span className="tx-credit-pack-body">
+                <b>{fmt(pack.credits)} créditos</b>
+                <small>{pack.name} · ≈ {fmt(pack.credits)} perguntas ou {fmt(Math.floor(pack.credits / 100))} thumbnail{pack.credits >= 200 ? "s" : ""}</small>
+              </span>
+              <span className="tx-credit-price">{formatBRL(pack.amountCents)}</span>
+            </button>
+          );
+        })}
       </div>
+      {chosen && (
+        <button type="button" className="tx-credit-pay" onClick={() => onBuy(chosen.id)} disabled={!!buying}>
+          {buying ? <><LoaderCircle size={16} className="animate-spin"/> Abrindo pagamento seguro…</> : <><ShieldCheck size={16}/> Comprar {fmt(chosen.credits)} créditos por {formatBRL(chosen.amountCents)}</>}
+        </button>
+      )}
+      {error && <p className="tx-credit-error" role="alert">{error}</p>}
       {upgrade && (
         <a href="/plans" className="tx-credit-upgrade">
           <span className="tx-credit-pack-icon is-gold"><Crown size={16}/></span>
-          <span className="min-w-0 flex-1"><b>Fazer upgrade para o {upgrade.label}</b><small>{fmt(upgrade.credits)} créditos todo mês, mais recursos do TubeX</small></span>
+          <span className="min-w-0 flex-1"><b>Melhor custo: plano {upgrade.label}</b><small>{fmt(upgrade.credits)} créditos todo mês, mais todos os recursos do TubeX</small></span>
           <ArrowUp size={14} className="rotate-45"/>
         </a>
       )}
-      <p className="tx-credit-note"><ShieldCheck size={13}/> Pagamento único e seguro pela Stripe. Os créditos entram assim que o pagamento é confirmado e são usados depois da franquia do mês.</p>
+      {!compact && (
+        <details className="tx-credit-howto">
+          <summary>Como os créditos funcionam</summary>
+          <div className="tx-credit-howto-grid">
+            <div><p>Custo por ação</p><ul>{CREDIT_COST_TABLE.map(([label, cost]) => <li key={label}><span>{label}</span><b>{cost}</b></li>)}</ul></div>
+            <div><p>Créditos por plano (mês)</p><ul>{PLAN_ALLOWANCES.map(([label, credits]) => <li key={label} className={quota?.planLabel === label ? "is-current" : ""}><span>{label}</span><b>{fmt(credits)}</b></li>)}</ul></div>
+          </div>
+          <small>Se a IA falhar ou você cancelar antes da resposta começar, os créditos voltam automaticamente.</small>
+        </details>
+      )}
+      <p className="tx-credit-note"><ShieldCheck size={13}/> Pagamento único pela Stripe (cartão ou Pix). Sem assinatura nova. Os créditos entram assim que o pagamento é confirmado.</p>
     </div>
   );
 }
@@ -143,6 +173,26 @@ function hidePartialMarkdown(text: string): string {
   const bold = text.split("**").length - 1;
   return bold % 2 === 1 ? text.slice(0, text.lastIndexOf("**")) + text.slice(text.lastIndexOf("**") + 2) : text;
 }
+
+/** Texto chegando ao vivo: esconde a linha de tabela ainda incompleta e "**" sem par. */
+function liveMarkdown(text: string): string {
+  let view = text;
+  const lastBreak = view.lastIndexOf("\n");
+  const lastLine = view.slice(lastBreak + 1).trim();
+  if (lastLine.startsWith("|")) view = view.slice(0, Math.max(0, lastBreak));
+  // Bloco de código aberto: fecha provisoriamente para não virar texto corrido.
+  if ((view.match(/^```/gm) || []).length % 2 === 1) view += "\n```";
+  return hidePartialMarkdown(view);
+}
+
+const PHASE_LABEL: Record<string, string> = {
+  thinking: "Pensando…",
+  channel: "Lendo os dados do seu canal…",
+  videos: "Analisando os vídeos anexados…",
+  search: "Consultando buscas reais do YouTube…",
+  reasoning: "Raciocinando sobre a melhor resposta…",
+  writing: "Escrevendo…",
+};
 
 function snapRevealCut(text: string, pos: number): number {
   let next = Math.min(text.length, pos);
@@ -268,8 +318,14 @@ export default function TubeXAIChat() {
   const [imageBusy, setImageBusy] = useState(false);
   const [thumbnailMode, setThumbnailMode] = useState(false);
   const [thumbnailPrompt, setThumbnailPrompt] = useState("");
-  const [thumbnailFiles, setThumbnailFiles] = useState<File[]>([]);
-  const [thumbnail, setThumbnail] = useState("");
+  const [thumbnailFiles, setThumbnailFiles] = useState<CompressedImage[]>([]);
+  const [preparingRefs, setPreparingRefs] = useState(false);
+  const [imageElapsed, setImageElapsed] = useState(0);
+  // Streaming: mensagem que está chegando agora, fase ("lendo canal", "escrevendo"…) e fila.
+  const [live, setLive] = useState<{ sessionId: string; index: number } | null>(null);
+  const [phase, setPhase] = useState("");
+  const [queueWait, setQueueWait] = useState(0);
+  const [storeError, setStoreError] = useState("");
   const [error, setError] = useState("");
   const [upgradeRequired, setUpgradeRequired] = useState(false);
   const [channelContext, setChannelContext] = useState<any>(null);
@@ -353,7 +409,18 @@ export default function TubeXAIChat() {
   }, []);
 
   useEffect(() => {
-    try { if (sessions.length) localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions.slice(0, 30))); } catch {}
+    if (!sessions.length) return;
+    const list = sessions.slice(0, 30);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); return; } catch {}
+    // Sem espaço (thumbnails são pesadas): mantém só as 4 imagens mais recentes.
+    let kept = 0;
+    const lighter = list.map(session => ({ ...session, messages: session.messages.map(m => {
+      if (!m.image) return m;
+      kept += 1;
+      return kept <= 4 ? m : { ...m, image: undefined, content: `${m.content}\n\n_(Imagem antiga removida do histórico para liberar espaço.)_` };
+    }) }));
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(lighter)); return; } catch {}
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list.map(session => ({ ...session, messages: session.messages.map(({ image, ...m }) => m) })))); } catch {}
   }, [sessions]);
 
   useEffect(() => {
@@ -416,7 +483,7 @@ export default function TubeXAIChat() {
     const el = scrollRef.current; if (!el) return;
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
   }, []);
-  useLayoutEffect(() => { if (stickRef.current && (!isFresh || busy)) scrollToBottom(false); }, [messages, busy, thumbnail, typing?.shown, error, isFresh, scrollToBottom]);
+  useLayoutEffect(() => { if (stickRef.current && (!isFresh || busy)) scrollToBottom(false); }, [messages, busy, imageBusy, typing?.shown, error, isFresh, scrollToBottom]);
   useEffect(() => { stickRef.current = true; setAtBottom(true); requestAnimationFrame(() => { if (isFresh) scrollRef.current?.scrollTo({ top: 0 }); else scrollToBottom(false); }); }, [activeId, scrollToBottom]); // eslint-disable-line react-hooks/exhaustive-deps
   function onThreadScroll() {
     const el = scrollRef.current; if (!el) return;
@@ -441,7 +508,7 @@ export default function TubeXAIChat() {
   function newChat() {
     if (busy) stop();
     const session = { id: makeId(), title: "Nova conversa", updatedAt: Date.now(), messages: [welcome] };
-    setSessions(current => [session, ...current]); setActiveId(session.id); setThumbnail(""); setError(""); setPrompt(""); setHistoryOpen(false); setTyping(null);
+    setSessions(current => [session, ...current]); setActiveId(session.id); setError(""); setPrompt(""); setHistoryOpen(false); setTyping(null);
     requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
@@ -459,47 +526,120 @@ export default function TubeXAIChat() {
 
   function stop() {
     abortRef.current?.abort(); abortRef.current = null;
-    setTyping(null); setBusy(false);
+    setTyping(null); setBusy(false); setLive(null); setPhase(""); setQueueWait(0);
   }
 
-  async function send(text = prompt, base: Message[] = messages) {
-    const queuedFiles = attachments;
-    const value = text.trim(); if ((!value && !queuedFiles.length) || busy || !active) return;
-    if (queuedFiles.length > 3 || queuedFiles.some(file => file.size > 2 * 1024 * 1024)) { setError("Anexe até 3 arquivos, com no máximo 2 MB cada."); return; }
+  async function send(text = prompt, base: Message[] = messages, retryCount = 0, queued?: { files: File[] }) {
+    const queuedFiles = queued?.files ?? attachments;
+    const value = text.trim(); if ((!value && !queuedFiles.length) || (busy && !queued) || !active) return;
+    if (queuedFiles.length > 3) { setError("Anexe até 3 arquivos por mensagem."); return; }
     const sessionId = active.id;
     const fileNames = queuedFiles.map(file => file.name).join(", ");
-    const next: Message[] = [...base, { role: "user", content: `${value}${fileNames ? `${value ? "\n" : ""}📎 ${fileNames}` : ""}` }];
-    updateMessages(next, sessionId); setPrompt(""); setAttachments([]); setBusy(true); setError(""); setUpgradeRequired(false); setThumbnail(""); setTyping(null);
+    const next: Message[] = queued ? base : [...base, { role: "user", content: `${value}${fileNames ? `${value ? "\n" : ""}📎 ${fileNames}` : ""}` }];
+    if (!queued) { updateMessages(next, sessionId); setPrompt(""); setAttachments([]); }
+    setBusy(true); setError(""); setUpgradeRequired(false); setTyping(null); setPhase("thinking"); setQueueWait(0);
     stickRef.current = true;
     const controller = new AbortController(); abortRef.current = controller;
+    const assistantSlot = next.length;
+    let assistantIndex = -1;
+    let received = "";
+    let flushRaf = 0;
+    const flush = () => {
+      flushRaf = 0;
+      const content = received;
+      if (assistantIndex < 0) { assistantIndex = assistantSlot; setLive({ sessionId, index: assistantSlot }); }
+      setSessions(current => current.map(s => {
+        if (s.id !== sessionId) return s;
+        const msgs = s.messages.slice(0, assistantSlot);
+        msgs.push({ role: "assistant", content });
+        return { ...s, messages: msgs, updatedAt: Date.now() };
+      }));
+    };
+    const scheduleFlush = () => { if (!flushRaf) flushRaf = requestAnimationFrame(flush); };
     try {
       // Token do Google renovado: o servidor lê o YouTube Analytics do vídeo anexado e do canal.
       // Sem token do Google o chat segue normalmente (nunca manda para o login por isso).
       let googleToken = "";
       try { googleToken = await getGoogleAccessToken(); } catch {}
-      // authedFetch renova a sessão do site em silêncio se o token tiver vencido.
+      // Imagens são reduzidas no navegador (prints de 5–10 MB viram ~500 KB).
       const files = await Promise.all(queuedFiles.map(async file => {
-        if (file.type.startsWith("image/")) {
-          const dataUrl = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error(`Não foi possível ler ${file.name}.`)); reader.readAsDataURL(file); });
-          return { name: file.name, type: file.type, data: dataUrl };
+        if (file.type.startsWith("image/") || isSupportedImage(file)) {
+          const image = await compressImage(file, { maxSide: 1600, maxBytes: 700_000 });
+          return { name: file.name, type: image.type, data: image.dataUrl };
         }
+        if (file.size > 2 * 1024 * 1024) throw new Error(`${file.name} passa de 2 MB. Envie um trecho menor do documento.`);
         return { name: file.name, type: file.type || "text/plain", text: (await file.text()).slice(0, 40000) };
       }));
+      // authedFetch renova a sessão do site em silêncio se o token tiver vencido.
       const response = await authedFetch("/api/ai/chat", {
         method: "POST",
         signal: controller.signal,
         headers: { "Content-Type": "application/json", ...(googleToken ? { "X-Google-Token": googleToken } : {}) },
-        body: JSON.stringify({ messages: next.slice(-12), channelContext, selectedVideos, mode, attachments: files }),
+        // Só texto vai no histórico (imagens geradas ficam no navegador).
+        body: JSON.stringify({ messages: next.slice(-12).map(({ role, content }) => ({ role, content })), channelContext, selectedVideos, mode, attachments: files }),
       });
-      const payload = await response.json();
-      if (payload.quota) setQuota(payload.quota);
-      if (!response.ok) { setUpgradeRequired(Boolean(payload.upgradeRequired)); throw new Error(payload.error || "Não foi possível responder."); }
-      updateMessages([...next, { role: "assistant", content: payload.answer }], sessionId);
-      setTyping({ sessionId, index: next.length, shown: 0 });
+      const contentType = response.headers.get("content-type") || "";
+      let failure: { error?: string; code?: string; retryAfterSeconds?: number; upgradeRequired?: boolean } | null = null;
+      if (contentType.includes("ndjson") && response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value: chunk, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(chunk, { stream: true });
+          let nl: number;
+          while ((nl = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, nl).trim(); buffer = buffer.slice(nl + 1);
+            if (!line) continue;
+            let event: any; try { event = JSON.parse(line); } catch { continue; }
+            if (event.t === "s") setPhase(String(event.v || "thinking"));
+            else if (event.t === "d") { received += String(event.v || ""); setPhase("writing"); scheduleFlush(); }
+            else if (event.t === "replace") { received = String(event.v || ""); scheduleFlush(); }
+            else if (event.t === "done") { if (event.quota) setQuota(event.quota); }
+            else if (event.t === "error") { if (event.quota) setQuota(event.quota); failure = event; }
+          }
+        }
+        if (flushRaf) { cancelAnimationFrame(flushRaf); flush(); }
+        if (!failure && !received.trim()) failure = { error: "A conexão caiu antes da resposta chegar. Seus créditos foram devolvidos; tente novamente.", code: "AI_EMPTY" };
+      } else {
+        const payload = await response.json().catch(() => ({}));
+        if (payload.quota) setQuota(payload.quota);
+        if (!response.ok) failure = { ...payload, error: payload.error || `Não foi possível responder (${response.status}).` };
+        else if (payload.answer) {
+          updateMessages([...next, { role: "assistant", content: payload.answer }], sessionId);
+          setTyping({ sessionId, index: next.length, shown: 0 });
+        }
+      }
+      if (failure) {
+        // Remove a bolha vazia, se a resposta nem começou.
+        if (assistantIndex >= 0 && !received.trim()) updateMessages(next, sessionId);
+        const wait = Number(failure.retryAfterSeconds || 0);
+        const busyCode = failure.code === "AI_CAPACITY_BUSY" || failure.code === "GROQ_RATE_LIMIT";
+        if (busyCode && retryCount < 3 && !controller.signal.aborted) {
+          // Fila automática: espera e reenvia sozinho, sem o usuário ver erro.
+          setPhase("queue");
+          for (let left = Math.min(30, Math.max(2, wait || 5)); left > 0; left--) {
+            if (controller.signal.aborted) return;
+            setQueueWait(left);
+            await new Promise(resolve => setTimeout(resolve, 1000));
+          }
+          if (controller.signal.aborted) return;
+          abortRef.current = null;
+          return void send(value, next, retryCount + 1, { files: queuedFiles });
+        }
+        setUpgradeRequired(Boolean(failure.upgradeRequired || failure.code === "AI_CREDITS_EXHAUSTED"));
+        throw new Error(failure.error || "Não foi possível responder.");
+      }
     } catch (e: any) {
       if (e?.name !== "AbortError") setError(e?.message || "Falha ao conversar com a IA.");
     }
-    finally { setBusy(false); abortRef.current = null; requestAnimationFrame(() => textareaRef.current?.focus()); }
+    finally {
+      if (abortRef.current === controller || abortRef.current === null) {
+        setBusy(false); setLive(null); setPhase(""); setQueueWait(0); abortRef.current = null;
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      }
+    }
   }
 
   async function openVideoPicker() {
@@ -605,70 +745,81 @@ export default function TubeXAIChat() {
     setCopiedIndex(index); setTimeout(() => setCopiedIndex(null), 1500);
   }
 
-  async function generateThumbnail() {
-    if (thumbnailPrompt.trim().length < 5 || imageBusy) return;
-    setImageBusy(true); setError(""); setUpgradeRequired(false); setThumbnail("");
+  async function generateThumbnail(briefOverride?: string, refsOverride?: CompressedImage[]) {
+    const brief = (briefOverride ?? thumbnailPrompt).trim();
+    const refs = refsOverride ?? thumbnailFiles;
+    if (brief.length < 5 || imageBusy || preparingRefs || !active) return;
+    const sessionId = active.id;
+    const refsLabel = refs.length ? ` (${refs.length} ${refs.length === 1 ? "imagem" : "imagens"} de referência)` : "";
+    const base = [...messages, { role: "user" as const, content: `Criar thumbnail: ${brief}${refsLabel}` }];
+    updateMessages(base, sessionId);
+    setThumbnailMode(false); setThumbnailPrompt(""); setThumbnailFiles([]);
+    setImageBusy(true); setImageElapsed(0); setError(""); setUpgradeRequired(false);
+    stickRef.current = true;
+    const startedAt = Date.now();
+    const ticker = window.setInterval(() => setImageElapsed(Math.round((Date.now() - startedAt) / 1000)), 1000);
     const timeout = new AbortController();
-    const timeoutId = window.setTimeout(() => timeout.abort(), 55_000);
+    const timeoutId = window.setTimeout(() => timeout.abort(), 118_000);
     try {
-      const references = await Promise.all(thumbnailFiles.map(file => new Promise<{ name: string; dataUrl: string }>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => typeof reader.result === "string" ? resolve({ name: file.name, dataUrl: reader.result }) : reject(new Error(`Não foi possível ler ${file.name}.`));
-        reader.onerror = () => reject(new Error(`Não foi possível ler ${file.name}.`));
-        reader.readAsDataURL(file);
-      })));
-      const { data } = await supabase.auth.getSession(); const token = data.session?.access_token;
-      const response = await fetch("/api/ai/thumbnail", {
+      const response = await authedFetch("/api/ai/thumbnail", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ prompt: thumbnailPrompt, channelContext, references }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: brief, channelContext, references: refs.map(ref => ({ name: ref.name, dataUrl: ref.dataUrl })) }),
         signal: timeout.signal,
       });
       const payload = await response.json().catch(() => ({}));
       if (payload.quota) setQuota(payload.quota);
-      if (!response.ok) { setUpgradeRequired(Boolean(payload.upgradeRequired)); throw new Error(payload.error || `Não foi possível gerar a imagem (${response.status}).`); }
-      setThumbnail(payload.image);
-      const refsLabel = references.length ? ` (${references.length} imagem(ns) de referência)` : "";
-      updateMessages([...messages, { role: "user", content: `Criar thumbnail: ${thumbnailPrompt}${refsLabel}` }, { role: "assistant", content: "Sua thumbnail foi gerada. Você pode visualizar e salvar a imagem abaixo." }]);
-      setThumbnailMode(false); setThumbnailPrompt(""); setThumbnailFiles([]);
-    } catch (e: any) { setError(timeout.signal.aborted ? "A geração demorou mais que o esperado. Tente novamente; suas imagens de referência continuam anexadas." : e?.message || "Falha ao gerar thumbnail."); }
-    finally { window.clearTimeout(timeoutId); setImageBusy(false); }
+      if (!response.ok) {
+        setUpgradeRequired(Boolean(payload.upgradeRequired));
+        throw new Error(payload.error || (response.status === 413
+          ? "As imagens de referência ficaram grandes demais. Remova uma e tente de novo."
+          : response.status === 504 ? "A geração passou do tempo limite. Tente de novo; seus créditos foram devolvidos." : `Não foi possível gerar a imagem (${response.status}).`));
+      }
+      updateMessages([...base, { role: "assistant", kind: "thumbnail", image: payload.image, content: `Pronto! Aqui está sua thumbnail para **${brief.length > 80 ? `${brief.slice(0, 80)}…` : brief}**. Salve a imagem ou peça uma variação.` }], sessionId);
+    } catch (e: any) {
+      // Devolve o pedido ao painel para tentar de novo sem redigitar.
+      setThumbnailPrompt(brief); setThumbnailFiles(refs); setThumbnailMode(true);
+      setError(timeout.signal.aborted ? "A geração demorou mais que o esperado. Seus créditos foram devolvidos; tente novamente (seu pedido continua no painel)." : e?.message || "Falha ao gerar thumbnail.");
+    }
+    finally { window.clearTimeout(timeoutId); window.clearInterval(ticker); setImageBusy(false); }
   }
 
-  function addThumbnailReferences(files: File[]) {
-    let message = "";
-    const merged = [...thumbnailFiles];
-    for (const file of files) {
-      if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { message = "Use imagens PNG, JPG ou WebP como referência."; continue; }
-      if (file.size > 1_500_000) { message = `${file.name} excede o limite de 1,5 MB.`; continue; }
-      if (merged.length >= 3) { message = "Anexe no máximo 3 imagens de referência."; break; }
-      if (merged.reduce((sum, item) => sum + item.size, file.size) > 3_000_000) { message = "O tamanho total das referências não pode passar de 3 MB."; break; }
-      merged.push(file);
+  async function addThumbnailReferences(files: File[]) {
+    const room = 3 - thumbnailFiles.length;
+    if (room <= 0) { setError("Use no máximo 3 imagens de referência."); return; }
+    const images = files.filter(isSupportedImage);
+    if (!images.length) { setError("Use imagens PNG, JPG ou WebP como referência."); return; }
+    setPreparingRefs(true); setError("");
+    const ready: CompressedImage[] = [];
+    let message = images.length > room ? "Usei só as 3 primeiras imagens de referência." : "";
+    for (const file of images.slice(0, room)) {
+      try { ready.push(await compressImage(file, { maxSide: 1536, maxBytes: 800_000 })); }
+      catch (e: any) { message = e?.message || `Não foi possível usar ${file.name}.`; }
     }
-    setThumbnailFiles(merged);
-    setError(message);
+    setThumbnailFiles(current => [...current, ...ready].slice(0, 3));
+    setPreparingRefs(false);
+    if (message) setError(message);
   }
 
   function pasteThumbnailReferences(event: ClipboardEvent<HTMLTextAreaElement>) {
     const pasted = Array.from(event.clipboardData.items)
-      .filter(item => item.kind === "file" && /^image\/(png|jpeg|webp)$/.test(item.type))
-      .map((item, index) => item.getAsFile()).filter((file): file is File => !!file)
-      .map((file, index) => new File([file], `referencia-colada-${Date.now()}-${index}.${file.type === "image/jpeg" ? "jpg" : file.type.split("/")[1]}`, { type: file.type }));
+      .filter(item => item.kind === "file" && item.type.startsWith("image/"))
+      .map(item => item.getAsFile()).filter((file): file is File => !!file);
     if (!pasted.length) return;
     event.preventDefault();
-    addThumbnailReferences(pasted);
+    void addThumbnailReferences(pasted);
   }
 
   function pasteChatImages(event: ClipboardEvent<HTMLTextAreaElement>) {
     const pasted = Array.from(event.clipboardData.items)
-      .filter(item => item.kind === "file" && /^image\/(png|jpeg|webp|gif)$/.test(item.type))
+      .filter(item => item.kind === "file" && item.type.startsWith("image/"))
       .map(item => item.getAsFile()).filter((file): file is File => !!file)
       .map((file, index) => new File([file], `imagem-colada-${Date.now()}-${index}.${file.type.split("/")[1] || "png"}`, { type: file.type }));
     if (!pasted.length) return;
     event.preventDefault();
-    const valid = pasted.filter(file => file.size <= 2 * 1024 * 1024);
-    setAttachments(current => [...current, ...valid].slice(0, 3));
-    setError(valid.length < pasted.length ? "Cada imagem colada deve ter até 2 MB." : "");
+    // Imagens grandes são reduzidas automaticamente no envio.
+    setAttachments(current => [...current, ...pasted].slice(0, 3));
+    setError("");
   }
 
   useEffect(() => {
@@ -687,20 +838,33 @@ export default function TubeXAIChat() {
 
   async function buyPack(packId: string) {
     if (buying) return;
-    setBuying(packId); setError("");
+    setBuying(packId); setStoreError("");
     try {
-      const { data } = await supabase.auth.getSession(); const token = data.session?.access_token;
-      const response = await fetch("/api/ai/credits/checkout", {
+      const response = await authedFetch("/api/ai/credits/checkout", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ pack: packId }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.url) throw new Error(payload.error || "Não foi possível abrir o pagamento.");
       window.location.href = payload.url;
     } catch (e: any) {
-      setError(e?.message || "Não foi possível abrir o pagamento."); setStoreOpen(false); setBuying("");
+      // O erro aparece dentro da loja (antes a loja fechava e o erro ficava escondido).
+      setStoreError(e?.message || "Não foi possível abrir o pagamento."); setBuying("");
     }
+  }
+
+  function downloadImage(dataUrl: string) {
+    const link = document.createElement("a");
+    link.href = dataUrl; link.download = `tubex-thumbnail-${Date.now()}.${dataUrl.startsWith("data:image/png") ? "png" : "jpg"}`;
+    document.body.appendChild(link); link.click(); link.remove();
+  }
+
+  function thumbnailVariation(index: number) {
+    const request = [...messages.slice(0, index)].reverse().find(m => m.role === "user" && m.content.startsWith("Criar thumbnail: "));
+    const brief = request ? request.content.replace(/^Criar thumbnail: /, "").replace(/ \(\d+ image(m|ns) de referência\)$/, "") : "";
+    setThumbnailPrompt(brief ? `${brief}\n\nVariação: ` : ""); setThumbnailMode(true);
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".tx-ai-tool-panel textarea")?.focus());
   }
 
   const metrics = useMemo(() => channelContext ? [
@@ -735,7 +899,7 @@ export default function TubeXAIChat() {
         <div className="mt-2 flex-1 space-y-0.5 overflow-y-auto px-1">
           {sessions.map(s => (
             <div key={s.id} className={`tx-ai-history-item ${s.id === activeId ? "is-active" : ""}`}>
-              <button onClick={() => { setActiveId(s.id); setError(""); setThumbnail(""); setHistoryOpen(false); setTyping(null); }} className="tx-ai-history-open">
+              <button onClick={() => { setActiveId(s.id); setError(""); setHistoryOpen(false); setTyping(null); }} className="tx-ai-history-open">
                 <MessageSquare size={15}/><span>{s.title}</span>
               </button>
               <button onClick={() => deleteChat(s.id)} className="tx-ai-history-delete" title="Apagar conversa" aria-label={`Apagar conversa ${s.title}`}><Trash2 size={14}/></button>
@@ -760,7 +924,7 @@ export default function TubeXAIChat() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {quota && <button type="button" onClick={() => setStoreOpen(true)} title={`Plano ${quota.planLabel}: ${quota.used} de ${quota.limit} créditos do mês usados${quota.packBalance ? ` · ${quota.packBalance} créditos de pacotes` : ""}. Clique para comprar mais.`} className={`tx-ai-quota tx-ai-quota-btn ${remaining !== null && remaining < 20 ? "is-low" : ""}`}><Coins size={12}/>{quota.planLabel} · {fmt(remaining || 0)}<span className="tx-ai-hide-mobile">créditos</span><Plus size={12} className="tx-ai-quota-plus"/></button>}
+            {quota && <button type="button" onClick={() => { setStoreError(""); setStoreOpen(true); }} title={`Plano ${quota.planLabel}: ${quota.used} de ${quota.limit} créditos do mês usados${quota.packBalance ? ` · ${quota.packBalance} créditos de pacotes` : ""}. Clique para comprar mais.`} className={`tx-ai-quota tx-ai-quota-btn ${remaining !== null && remaining < 20 ? "is-low" : ""}`}><Coins size={12}/>{quota.planLabel} · {fmt(remaining || 0)}<span className="tx-ai-hide-mobile">créditos</span><Plus size={12} className="tx-ai-quota-plus"/></button>}
             <button onClick={newChat} className="tx-ai-icon-btn tx-ai-only-mobile" title="Nova conversa" aria-label="Nova conversa"><Plus size={16}/></button>
             <button onClick={() => setShowContext(v => !v)} className="tx-ai-icon-btn tx-ai-hide-mobile" title="Painel do canal" aria-pressed={showContext}>{showContext ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</button>
           </div>
@@ -785,28 +949,30 @@ export default function TubeXAIChat() {
             )}
 
             {visible.map(({ m, i }) => {
-              const isTyping = typing && typing.sessionId === active?.id && typing.index === i;
-              const content = isTyping ? hidePartialMarkdown(m.content.slice(0, typing!.shown)) : m.content;
+              const isLive = !!live && live.sessionId === active?.id && live.index === i;
+              const isTyping = isLive || (typing && typing.sessionId === active?.id && typing.index === i);
+              const content = isLive ? liveMarkdown(m.content) : isTyping ? hidePartialMarkdown(m.content.slice(0, typing!.shown)) : m.content;
               return (
                 <div key={`${activeId}-${i}`} className={`tx-ai-message-row ${m.role === "user" ? "user" : "assistant"}`}>
                   {m.role === "assistant" && <span className="tx-ai-avatar"><Sparkles size={14}/></span>}
                   <div className="tx-ai-message-col">
                     <div className={`tx-ai-message ${m.role === "user" ? "user" : "assistant"} ${isTyping ? "is-typing" : ""}`}>{m.role === "assistant" ? <AssistantMessage content={content} /> : m.content}</div>
+                    {m.image && <figure className="tx-ai-generated tx-ai-generated-inline"><img src={m.image} alt="Thumbnail gerada pelo TubeX AI" loading="lazy"/><figcaption><button type="button" onClick={() => downloadImage(m.image!)}><Download size={14}/> Salvar imagem</button><button type="button" onClick={() => thumbnailVariation(i)}><RefreshCw size={14}/> Fazer variação</button></figcaption></figure>}
                     {m.role === "assistant" && !isTyping && i > 0 && (
                       <div className="tx-ai-message-actions">
                         <button type="button" onClick={() => copyMessage(m.content, i)} title="Copiar resposta">{copiedIndex === i ? <Check size={14}/> : <Copy size={14}/>}<span>{copiedIndex === i ? "Copiado" : "Copiar"}</span></button>
-                        {i === lastAssistantIndex && !busy && <button type="button" onClick={regenerate} title="Gerar outra resposta"><RefreshCw size={14}/><span>Gerar novamente</span></button>}
+                        {i === lastAssistantIndex && !busy && !m.image && <button type="button" onClick={regenerate} title="Gerar outra resposta"><RefreshCw size={14}/><span>Gerar novamente</span></button>}
                       </div>
                     )}
                   </div>
                 </div>
               );
             })}
-            {busy && <div className="tx-ai-message-row assistant"><span className="tx-ai-avatar is-thinking"><Sparkles size={14}/></span><div className="tx-ai-thinking"><span/><span/><span/> <small>{mode === "deep" ? "Analisando com profundidade…" : "Pensando…"}</small></div></div>}
-            {thumbnail && <div className="tx-ai-generated"><img src={thumbnail} alt="Thumbnail gerada pelo TubeX AI"/><a href={thumbnail} download="tubex-thumbnail.png"><Download size={14}/> Salvar imagem</a></div>}
+            {busy && !live && <div className="tx-ai-message-row assistant"><span className="tx-ai-avatar is-thinking"><Sparkles size={14}/></span><div className="tx-ai-thinking"><span/><span/><span/> <small key={phase}>{phase === "queue" ? `Muita gente usando agora. Sua mensagem sai em ${queueWait}s (sem gastar créditos)…` : PHASE_LABEL[phase] || (mode === "deep" ? "Analisando com profundidade…" : "Pensando…")}</small></div></div>}
+            {imageBusy && <div className="tx-ai-message-row assistant"><span className="tx-ai-avatar is-thinking"><ImagePlus size={14}/></span><div className="tx-ai-image-pending"><div className="tx-ai-image-shimmer"><WandSparkles size={22}/></div><small>Criando sua thumbnail · {imageElapsed}s <span>· costuma levar de 20 a 60s</span></small></div></div>}
             {error && <div className="tx-ai-error"><span>{error}</span><div className="flex items-center gap-2">{canRetry && <button onClick={retry} className="tx-ai-retry"><RefreshCw size={13}/> Tentar novamente</button>}<button onClick={() => { setError(""); setUpgradeRequired(false); }} aria-label="Fechar aviso"><X size={14}/></button></div></div>}
             {creditNotice && <div className={`tx-credit-notice ${creditNotice === "success" ? "is-success" : ""}`}><span>{creditNotice === "success" ? <><Check size={14}/> Pagamento recebido! Seus créditos entram em instantes{quota?.packBalance ? `. Saldo de pacotes: ${fmt(quota.packBalance)}` : ""}.</> : "Compra cancelada. Nenhum valor foi cobrado."}</span><button onClick={() => setCreditNotice("")} aria-label="Fechar aviso"><X size={14}/></button></div>}
-            {upgradeRequired && <div className="tx-credit-out"><div className="tx-credit-out-head"><span className="tx-credit-pack-icon is-gold"><Sparkles size={16}/></span><div><b>Seus créditos acabaram</b><p>Escolha um pacote avulso para continuar agora ou faça upgrade do plano.</p></div></div><CreditStore quota={quota} packs={packs} upgrade={upgrade} buying={buying} onBuy={buyPack} compact/></div>}
+            {upgradeRequired && <div className="tx-credit-out"><div className="tx-credit-out-head"><span className="tx-credit-pack-icon is-gold"><Sparkles size={16}/></span><div><b>Seus créditos acabaram</b><p>Escolha um pacote avulso para continuar agora ou faça upgrade do plano.</p></div></div><CreditStore quota={quota} packs={packs} upgrade={upgrade} buying={buying} onBuy={buyPack} error={storeError} compact/></div>}
             </div>
           </div>
 
@@ -814,13 +980,13 @@ export default function TubeXAIChat() {
             {!atBottom && !isFresh && <button type="button" className="tx-ai-jump" onClick={() => { stickRef.current = true; scrollToBottom(); }} aria-label="Ir para o fim da conversa"><ArrowDown size={16}/></button>}
             {thumbnailMode && <div className="tx-ai-tool-panel">
               <div className="flex items-center justify-between"><div className="flex items-center gap-2 text-[13px] font-bold"><ImagePlus size={16} className="text-[var(--tx-blue)]"/> Criar thumbnail</div><button onClick={() => setThumbnailMode(false)} className="tx-ai-icon-btn" aria-label="Fechar"><X size={14}/></button></div>
-              <textarea value={thumbnailPrompt} onChange={e => setThumbnailPrompt(e.target.value)} onPaste={pasteThumbnailReferences} placeholder="Descreva o vídeo, o conceito visual, texto da capa e elementos que deseja incluir... (Ctrl+V para colar uma imagem de referência)" rows={3}/>
-              <input ref={thumbnailAttachmentRef} type="file" multiple accept="image/png,image/jpeg,image/webp" className="hidden" onChange={event => { addThumbnailReferences(Array.from(event.target.files || [])); event.target.value = ""; }}/>
+              <textarea value={thumbnailPrompt} onChange={e => setThumbnailPrompt(e.target.value)} onPaste={pasteThumbnailReferences} onKeyDown={e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void generateThumbnail(); } }} placeholder="Descreva o vídeo, o conceito visual, texto da capa e elementos que deseja incluir... (Ctrl+V para colar uma imagem de referência)" rows={3}/>
+              <input ref={thumbnailAttachmentRef} type="file" multiple accept="image/*" className="hidden" onChange={event => { void addThumbnailReferences(Array.from(event.target.files || [])); event.target.value = ""; }}/>
               <div className="mt-2 rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold">Imagens de referência</p><p className="mt-0.5 text-[10px] text-[var(--tx-muted)]">Fotos, personagens ou capas para inspirar o resultado · PNG, JPG ou WebP · até 3 imagens</p></div><button type="button" onClick={() => thumbnailAttachmentRef.current?.click()} disabled={imageBusy || thumbnailFiles.length >= 3} className="tx-ai-tool-btn"><Plus size={14}/><span>Adicionar imagens</span></button></div>
+                <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold">Imagens de referência</p><p className="mt-0.5 text-[10px] text-[var(--tx-muted)]">Fotos, personagens ou capas para inspirar o resultado · até 3 imagens de qualquer tamanho (reduzimos automaticamente)</p></div><button type="button" onClick={() => thumbnailAttachmentRef.current?.click()} disabled={imageBusy || preparingRefs || thumbnailFiles.length >= 3} className="tx-ai-tool-btn">{preparingRefs ? <LoaderCircle size={14} className="animate-spin"/> : <Plus size={14}/>}<span>{preparingRefs ? "Preparando…" : "Adicionar imagens"}</span></button></div>
                 {thumbnailFiles.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{thumbnailFiles.map((file, index) => <ThumbnailReferencePreview key={`${file.name}:${index}`} file={file} disabled={imageBusy} onRemove={() => setThumbnailFiles(items => items.filter((_, i) => i !== index))}/>)}</div>}
               </div>
-              <div className="flex items-center justify-between gap-3"><p className="text-[10px] text-[var(--tx-muted)]">{imageBusy ? "Gerando sua thumbnail… isso pode levar alguns segundos." : "As imagens são enviadas somente para esta geração."}</p><button onClick={generateThumbnail} disabled={imageBusy || thumbnailPrompt.trim().length < 5} className="tx-ai-generate-btn">{imageBusy ? <><LoaderCircle size={14} className="animate-spin"/> Gerando…</> : <><WandSparkles size={14}/> Gerar thumbnail · 100 créditos</>}</button></div>
+              <div className="flex items-center justify-between gap-3"><p className="text-[10px] text-[var(--tx-muted)]">{thumbnailPrompt.trim().length > 0 && thumbnailPrompt.trim().length < 5 ? "Descreva um pouco mais (mínimo 5 letras)." : "As imagens são usadas só nesta geração. Se falhar, os créditos voltam."}</p><button onClick={() => void generateThumbnail()} disabled={imageBusy || preparingRefs || thumbnailPrompt.trim().length < 5} className="tx-ai-generate-btn">{imageBusy ? <><LoaderCircle size={14} className="animate-spin"/> Gerando…</> : <><WandSparkles size={14}/> Gerar thumbnail · 100 créditos</>}</button></div>
             </div>}
             <form onSubmit={e => { e.preventDefault(); void send(); }} className="tx-ai-composer">
               {selectedVideos.length > 0 && <div className="flex flex-wrap gap-2 pb-2">
@@ -895,8 +1061,8 @@ export default function TubeXAIChat() {
     {storeOpen && typeof document !== "undefined" && createPortal(<div className="tx-credit-modal" role="dialog" aria-modal="true" aria-label="Créditos do TubeX AI">
         <button type="button" className="tx-credit-modal-scrim" aria-label="Fechar" onClick={() => setStoreOpen(false)}/>
         <div className="tx-credit-modal-card">
-          <div className="tx-credit-modal-head"><div><p className="tx-credit-eyebrow">TubeX AI</p><h3>Créditos <span className="tx-gold">extras</span></h3></div><button onClick={() => setStoreOpen(false)} className="tx-ai-icon-btn" aria-label="Fechar"><X size={16}/></button></div>
-          <CreditStore quota={quota} packs={packs} upgrade={upgrade} buying={buying} onBuy={buyPack}/>
+          <div className="tx-credit-modal-head"><div><p className="tx-credit-eyebrow">TubeX AI</p><h3>Créditos do <span className="tx-gold">TubeX AI</span></h3><p className="tx-credit-sub">Escolha um pacote e pague em um clique. Os créditos extras somam ao seu plano.</p></div><button onClick={() => setStoreOpen(false)} className="tx-ai-icon-btn" aria-label="Fechar"><X size={16}/></button></div>
+          <CreditStore quota={quota} packs={packs} upgrade={upgrade} buying={buying} onBuy={buyPack} error={storeError}/>
         </div>
       </div>, document.body)}
     </main>
