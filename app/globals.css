@@ -1939,7 +1939,8 @@ html .tx-dashboard-content.is-page :is(input,textarea)::placeholder{
 }
 
 /* Barra lateral recolhível para dar mais espaço às áreas de trabalho. */
-.tx-sidebar-toggle{display:grid;width:32px;height:32px;flex:0 0 auto;place-items:center;border:1px solid var(--tx-border);border-radius:9px;background:var(--tx-surface-2);color:var(--tx-muted);transition:background .16s,color .16s,border-color .16s}
+.tx-sidebar-brand{position:relative!important;min-height:40px!important;padding-right:42px!important}
+.tx-sidebar-toggle{position:absolute;top:1px;right:0;z-index:5;display:grid!important;width:32px;height:32px;flex:0 0 auto;place-items:center;border:1px solid var(--tx-border);border-radius:9px;background:var(--tx-surface-2);color:var(--tx-muted);visibility:visible!important;opacity:1!important;transition:background .16s,color .16s,border-color .16s}
 .tx-sidebar-toggle:hover{border-color:var(--tx-blue);background:var(--tx-blue-soft);color:var(--tx-text)}
 .tx-saas-shell.is-sidebar-collapsed{--tx-sidebar-width:72px}
 .tx-sidebar,.tx-app-main{transition:width .2s ease,padding-left .2s ease}
@@ -1961,4 +1962,3 @@ html .tx-dashboard-content.is-page :is(input,textarea)::placeholder{
 .tx-sidebar.is-collapsed .tx-sidebar-user>div:not(.tx-sidebar-avatar){display:none}
 .tx-sidebar.is-collapsed .tx-logout-wide{min-height:40px;padding:0}
 .tx-sidebar.is-collapsed .tx-logout-wide>span{display:none}
-@media(max-width:1023px){.tx-sidebar-toggle{display:none}}
