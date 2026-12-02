@@ -616,10 +616,16 @@ export default function TubeXAIChat() {
         if (assistantIndex >= 0 && !received.trim()) updateMessages(next, sessionId);
         const wait = Number(failure.retryAfterSeconds || 0);
         const busyCode = failure.code === "AI_CAPACITY_BUSY" || failure.code === "GROQ_RATE_LIMIT";
-        if (busyCode && retryCount < 3 && !controller.signal.aborted) {
-          // Fila automática: espera e reenvia sozinho, sem o usuário ver erro.
+        if (busyCode && !controller.signal.aborted) {
+          // Espera sem limite fixo: durante picos, a conversa fica na fila até liberar.
+          // O backoff progressivo evita que muitos usuários tentem juntos novamente.
           setPhase("queue");
-          for (let left = Math.min(30, Math.max(2, wait || 5)); left > 0; left--) {
+          const retryBase = wait > 0
+            ? Math.min(60, Math.max(2, wait))
+            : Math.min(60, 4 * (2 ** Math.min(retryCount, 4)));
+          const jitterMax = Math.min(12, Math.max(3, Math.round(retryBase * 0.2)));
+          const waitSeconds = retryBase + Math.floor(Math.random() * (jitterMax + 1));
+          for (let left = waitSeconds; left > 0; left--) {
             if (controller.signal.aborted) return;
             setQueueWait(left);
             await new Promise(resolve => setTimeout(resolve, 1000));

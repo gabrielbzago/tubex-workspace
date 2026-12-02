@@ -4,10 +4,10 @@ O Workspace inclui um chat persistente no canto inferior, com contexto do canal 
 
 ## Variáveis necessárias na Vercel
 
-- `OPENAI_API_KEY`: chave de API da plataforma OpenAI (não é a senha do ChatGPT).
-- `OPENAI_CHAT_MODEL`: opcional; padrão `gpt-4.1-mini`.
+- `OPENAI_API_KEY`: chave de API da plataforma OpenAI (não é a senha do ChatGPT); usada para thumbnails e como contingência paga do chat quando a Groq não consegue atender.
+- `OPENAI_CHAT_MODEL`: opcional; modelo usado nessa contingência, padrão `gpt-4.1-mini`.
 
-Configure as variáveis em Project → Settings → Environment Variables e faça um novo deploy. A chave é usada exclusivamente nas rotas server-side `/api/ai/chat` e `/api/ai/thumbnail`; não é enviada ao navegador.
+Configure as variáveis em Project → Settings → Environment Variables e faça um novo deploy. A chave é usada exclusivamente nas rotas server-side `/api/ai/chat` e `/api/ai/thumbnail`; não é enviada ao navegador. O chat prioriza a Groq e só chama a OpenAI depois de esgotar/tentar os modelos Groq configurados, então o fallback pode gerar cobrança na conta OpenAI.
 
 ## Como o contexto funciona
 

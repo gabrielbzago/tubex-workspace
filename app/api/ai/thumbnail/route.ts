@@ -19,7 +19,7 @@ export async function POST(request: Request) {
   let reserved = false;
   let reservation: CreditReservation | null = null;
   try {
-    const { prompt, title, channelContext, references: rawReferences } = await request.json();
+    const { prompt, title, references: rawReferences } = await request.json();
     const brief = String(prompt || title || "").trim();
     if (brief.length < 5 || brief.length > 1800) return NextResponse.json({ error: "Descreva a thumbnail em pelo menos 5 caracteres (máximo 1.800)." }, { status: 400 });
     const references = Array.isArray(rawReferences) ? rawReferences : [];
@@ -56,8 +56,7 @@ export async function POST(request: Request) {
     reservation = attempt;
     reserved = true;
 
-    const channel = channelContext?.channelName ? `Canal: ${String(channelContext.channelName).slice(0,100)}.` : "";
-    const imagePrompt = `Crie uma thumbnail profissional para YouTube, proporção horizontal 16:9, resolução alta, composição cinematográfica, leitura imediata em tela pequena, foco visual único, contraste forte e acabamento premium. Evite excesso de elementos, marcas d'água, logotipos inventados e textos longos. Se houver texto solicitado, escreva exatamente e corretamente em português. ${imageInputs.length ? "Use as imagens anexadas como referência visual de estilo, personagem ou composição; inspire-se nelas sem copiar elementos que o usuário não pediu." : ""} Brief: ${brief}. ${channel}`;
+    const imagePrompt = `Crie uma thumbnail profissional para YouTube, proporção horizontal 16:9, resolução alta, composição cinematográfica, leitura imediata em tela pequena, foco visual único, contraste forte e acabamento premium. Siga fielmente o briefing do usuário. Inclua somente textos, nomes, logotipos, marcas e elementos que o usuário pedir explicitamente. Não acrescente o nome do canal, nome do criador, identidade TubeX, logotipo, marca d'água, assinatura ou qualquer texto por conta própria; o contexto do canal não autoriza adicionar branding à imagem. Se houver texto solicitado, escreva exatamente e corretamente em português. ${imageInputs.length ? "Use as imagens anexadas como referência visual de estilo, personagem ou composição; não adicione elementos que não foram solicitados." : ""} Brief do usuário: ${brief}`;
     const hasReferences = imageInputs.length > 0;
     const generationAbort = new AbortController();
     const generationTimeout = setTimeout(() => generationAbort.abort(), 110_000);

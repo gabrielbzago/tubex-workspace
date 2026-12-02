@@ -1937,3 +1937,28 @@ html .tx-dashboard-content.is-page :is(input,textarea)::placeholder{
   -webkit-text-fill-color:var(--tx-muted)!important;
   opacity:1!important;
 }
+
+/* Barra lateral recolhível para dar mais espaço às áreas de trabalho. */
+.tx-sidebar-toggle{display:grid;width:32px;height:32px;flex:0 0 auto;place-items:center;border:1px solid var(--tx-border);border-radius:9px;background:var(--tx-surface-2);color:var(--tx-muted);transition:background .16s,color .16s,border-color .16s}
+.tx-sidebar-toggle:hover{border-color:var(--tx-blue);background:var(--tx-blue-soft);color:var(--tx-text)}
+.tx-saas-shell.is-sidebar-collapsed{--tx-sidebar-width:72px}
+.tx-sidebar,.tx-app-main{transition:width .2s ease,padding-left .2s ease}
+.tx-sidebar.is-collapsed{padding:18px 8px 14px!important}
+.tx-sidebar.is-collapsed .tx-sidebar-brand{justify-content:center;padding-right:0;padding-left:0}
+.tx-sidebar.is-collapsed .tx-sidebar-brand>a{display:none}
+.tx-sidebar.is-collapsed .tx-nav-heading{display:none}
+.tx-sidebar.is-collapsed .tx-nav-group{gap:5px}
+.tx-sidebar.is-collapsed .tx-nav-item{justify-content:center;gap:0!important;padding-right:0!important;padding-left:0!important}
+.tx-sidebar.is-collapsed .tx-nav-item>span:not(.tx-nav-icon){display:none}
+.tx-sidebar.is-collapsed .tx-nav-secondary,.tx-sidebar.is-collapsed .tx-nav-owner{padding-top:9px;border-top:1px solid var(--tx-border)}
+.tx-sidebar.is-collapsed .tx-sidebar-bottom{display:grid;gap:8px!important}
+.tx-sidebar.is-collapsed .tx-upgrade-card{justify-content:center;min-height:48px;padding:0}
+.tx-sidebar.is-collapsed .tx-upgrade-card>span{display:none}
+.tx-sidebar.is-collapsed .tx-extension-link{justify-content:center;min-height:48px;padding:0}
+.tx-sidebar.is-collapsed .tx-extension-link>span:not(.tx-extension-icon),.tx-sidebar.is-collapsed .tx-extension-link>svg{display:none}
+.tx-sidebar.is-collapsed .tx-sidebar-account{gap:7px}
+.tx-sidebar.is-collapsed .tx-sidebar-user{justify-content:center;padding:6px}
+.tx-sidebar.is-collapsed .tx-sidebar-user>div:not(.tx-sidebar-avatar){display:none}
+.tx-sidebar.is-collapsed .tx-logout-wide{min-height:40px;padding:0}
+.tx-sidebar.is-collapsed .tx-logout-wide>span{display:none}
+@media(max-width:1023px){.tx-sidebar-toggle{display:none}}

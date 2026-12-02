@@ -21,7 +21,7 @@ const INTENT_RULES: [ChatIntent, RegExp][] = [
   ["thumbnail", /\b(thumb(?:nail)?s?|miniaturas?|capas?)\b/],
   ["ideas", /\b(ideias?|pautas?|temas?|sobre o que (?:gravar|fazer)|pr[oó]ximos? v[ií]deos?|s[eé]ries?|conte[uú]dos? novos?)\b/],
   ["seo", /\b(seo|palavras?[- ]chaves?|keywords?|ranque(?:ar|amento)|busca|pesquisa|aparecer mais|otimiza(?:r|[cç][aã]o))\b/],
-  ["analysis", /\b(analis[ae]|an[aá]lise|diagn[oó]stico|desempenho|performance|m[eé]tricas?|por ?que|crescer|crescimento|views?|visualiza[cç][oõ]es|inscritos|ctr|reten[cç][aã]o|m[eé]dia|compar[ae])\b/],
+  ["analysis", /\b(analis[ae]|an[aá]lise|diagn[oó]stico|desempenho|performance|m[eé]tricas?|por ?que|o que fazer|o que eu faço|pr[oó]xim[oa]s? passos?|estrat[eé]gia|estrat[eé]gico|melhor(?:ar|ia|ias)?|ajustar|crescer|crescimento|views?|visualiza[cç][oõ]es|inscritos|ctr|reten[cç][aã]o|m[eé]dia|compar[ae])\b/],
 ];
 
 const FOLLOW_UP = /^(e\s+)?(mais|outr[ao]s?|de novo|novamente|continue|continua|refa[cç]a|melhore|melhor|diferentes?|varia[cç][oõ]es|mais op[cç][oõ]es|gere mais|manda mais|ok|sim|pode|faz|fa[cç]a)\b/;
@@ -121,6 +121,10 @@ const PLAYBOOKS: Record<ChatIntent, string> = {
   4. Retenção e engajamento: duração média, % assistido e a curva de retenção (onde o público sai) quando existirem; buscas que trouxeram views indicam o SEO real; curtidas, comentários, compartilhamentos e inscritos ganhos em relação às views, comparados ao canal. Cite a origem do tráfego principal e o que ela indica (busca = SEO funcionando; sugeridos/início = algoritmo testando o vídeo).
   5. Diagnóstico: junte tudo numa conclusão clara (indo bem, na média ou abaixo, e por quê) e dê 3 ações concretas para este vídeo agora (ex.: fixar comentário, responder comentários, Short derivado, ajuste de título ou thumbnail só se estiver abaixo).
 - Use os números do contexto: mediana, melhores vídeos, ritmo de publicação, Shorts versus longos, desempenho em relação à mediana. Cite os vídeos pelo título.
+- Ao responder "o que melhorar/fazer", transforme o diagnóstico em decisões: priorize no máximo 3 ações, diga exatamente o que mudar e por quê, e ordene por impacto provável e esforço.
+- Ache o gargalo antes da solução. CTR/impressões baixos apontam para embalagem (título e thumbnail); retenção fraca aponta para promessa, gancho ou ritmo; bom consumo com poucas impressões sugere testar tema/embalagem e dar tempo à distribuição. Só use esses diagnósticos quando os respectivos dados estiverem disponíveis.
+- Diferencie um sinal fraco de uma conclusão: pouco volume ou vídeo muito novo pede teste, não veredito. Views totais de vídeos com idades diferentes não são comparação justa; use views/dia ou a comparação ajustada à idade quando fornecida.
+- Dê um plano executável: mudança sugerida, hipótese que ela testa e sinal a acompanhar. Recomende alterar uma variável por vez e reavaliar após volume suficiente, sem prometer resultado.
 - Separe o que é fato (dado fornecido), hipótese (sua leitura) e recomendação. Termine com prioridades numeradas.
 - Se faltar dado (retenção, CTR, origem de tráfego), diga que não está disponível em vez de supor.`,
 
@@ -253,7 +257,11 @@ export function buildChannelSummary(context: any): string {
   const themes = [...freq.entries()].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([w, c]) => `${w} (${c})`);
   if (themes.length) lines.push(`Termos recorrentes nos títulos: ${themes.join(", ")}.`);
 
-  const row = (v: any) => `- "${v.title}" | ${fmt(v.views)} views (${(v.views / med).toFixed(1).replace(".", ",")}x a mediana) | ${fmt(v.likes)} curtidas | ${fmt(v.comments)} coment. | ${v.duration > 0 && v.duration <= 180 ? "Short" : "longo"} | ${daysAgo(v.publishedAt)}`;
+  const row = (v: any) => {
+    const age = ageDays(v.publishedAt);
+    const pace = age ? ` | ~${fmt(v.views / age)} views/dia` : "";
+    return `- "${v.title}" | ${fmt(v.views)} views (${(v.views / med).toFixed(1).replace(".", ",")}x a mediana)${pace} | ${fmt(v.likes)} curtidas | ${fmt(v.comments)} coment. | ${v.duration > 0 && v.duration <= 180 ? "Short" : "longo"} | ${daysAgo(v.publishedAt)}`;
+  };
   const top = [...videos].sort((a: any, b: any) => b.views - a.views).slice(0, 6);
   lines.push("Melhores vídeos da amostra:", ...top.map(row));
   const topTitles = new Set(top.map((v: any) => v.title));

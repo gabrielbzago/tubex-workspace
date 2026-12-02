@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect,useState } from "react";
-import { Sparkles,Gauge,Home,Users,Settings,CreditCard,LifeBuoy,LogOut,ChevronDown,ExternalLink,ShieldCheck,Check,Menu,X,Search,Lightbulb,Download,Puzzle,ArrowRight,MonitorSmartphone,Activity,Trophy,Rss,ChevronRight,ChevronUp,TrendingUp,Eye,Video,BarChart3,Mail } from "lucide-react";
+import { Sparkles,Gauge,Home,Users,Settings,CreditCard,LifeBuoy,LogOut,ChevronDown,ChevronLeft,ExternalLink,ShieldCheck,Check,Menu,X,Search,Lightbulb,Download,Puzzle,ArrowRight,MonitorSmartphone,Activity,Trophy,Rss,ChevronRight,ChevronUp,TrendingUp,Eye,Video,BarChart3,Mail } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import ThemeToggle from "./theme-toggle";
 import AffiliatePage from "./affiliate-page";
@@ -47,6 +47,7 @@ export default function DashboardLayout({user}:{user:any}){
  const [researchSub,setResearchSub]=useState<"keywords"|"ideas">("keywords");
  const [adminSub,setAdminSub]=useState<"analytics"|"subscribers"|"usage"|"cancellations"|"affiliates"|"emails">("analytics");
  const [mobileOpen,setMobileOpen]=useState(false);
+ const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
  const [toolsOpen,setToolsOpen]=useState(false);
  const [navQuery,setNavQuery]=useState("");
  const [channelContext,setChannelContext]=useState<any>(null);
@@ -57,6 +58,7 @@ export default function DashboardLayout({user}:{user:any}){
  useEffect(()=>{const onChannel=(e:Event)=>setChannelKey(String((e as CustomEvent).detail||Date.now()));window.addEventListener(CHANNEL_EVENT,onChannel);return()=>window.removeEventListener(CHANNEL_EVENT,onChannel)},[]);
  const [lang,setLang]=useState<Lang>("pt-br"),[openLang,setOpenLang]=useState(false),[userData,setUserData]=useState<any>(null);
  const t=i18n[lang];
+ useEffect(()=>{try{setSidebarCollapsed(localStorage.getItem("tubex-sidebar-collapsed")==="1")}catch{}},[]);
  const ownerEmails = [process.env.NEXT_PUBLIC_OWNER_EMAIL || "", ...(process.env.NEXT_PUBLIC_OWNER_EMAILS || "").split(","), "gabrielbzago@gmail.com"].map(v => v.trim().toLowerCase()).filter(Boolean);
  const ownerIds = (process.env.NEXT_PUBLIC_OWNER_USER_IDS || "").split(",").map(v => v.trim()).filter(Boolean);
  const userEmail = String(user?.email || "").trim().toLowerCase();
@@ -185,7 +187,7 @@ export default function DashboardLayout({user}:{user:any}){
  ];
  // Owner: atalhos diretos para cada módulo de monitoramento.
  const ownerItems:[string,any,string][]=[["analytics",Activity,"Analytics"],["subscribers",Users,"Assinantes"],["usage",TrendingUp,"Uso (free)"],["cancellations",X,"Cancelamentos"],["emails",Mail,"E-mails"],["affiliates",ShieldCheck,"Afiliados (admin)"]];
- const ownerButton=([sub,Icon,label]:[string,any,string])=><button key={sub} onClick={()=>selectTab(`admin:${sub}`)} aria-current={tab==="admin"&&adminSub===sub?"page":undefined} className={`tx-nav-item is-small ${tab==="admin"&&adminSub===sub?"is-active":""}`}><span className="tx-nav-icon"><Icon size={16}/></span><span className="min-w-0 flex-1 truncate text-left">{label}</span></button>;
+ const ownerButton=([sub,Icon,label]:[string,any,string])=><button key={sub} title={label} aria-label={label} onClick={()=>selectTab(`admin:${sub}`)} aria-current={tab==="admin"&&adminSub===sub?"page":undefined} className={`tx-nav-item is-small ${tab==="admin"&&adminSub===sub?"is-active":""}`}><span className="tx-nav-icon"><Icon size={16}/></span><span className="min-w-0 flex-1 truncate text-left">{label}</span></button>;
  const ownerSection=isOwner?<section className="tx-nav-group tx-nav-owner"><p className="tx-nav-heading">Owner <span className="tx-owner-tag">OWNER</span></p>{ownerItems.map(ownerButton)}</section>:null;
  const titles:Record<Tab,string>={home:"Início",analytics:"Analytics do YouTube",ai:"TubeX AI",research:"Pesquisar",optimize:"Otimizar",achievements:"Conquistas",affiliate:t.affiliate,account:"Conta e assinatura",support:t.support,admin:"Admin"};
  // Links externos (ex.: volta do pagamento de créditos) abrem direto uma aba: /dashboard?tab=ai
@@ -209,13 +211,13 @@ export default function DashboardLayout({user}:{user:any}){
   const moduleByTab:Record<string,string>={home:"dashboard",analytics:"youtube_analytics",ai:"ai",research:"seo_explorer",optimize:"intelligence_center",achievements:"achievements",affiliate:"affiliate",account:"account",support:"support"};
   const module=moduleByTab[next];if(module)void supabase.auth.getSession().then(({data})=>recordWebProductEvent(data.session,"module_opened",module));
  }
- const navButton=(id:Tab,Icon:any,label:string,hint?:string,small=false)=><button key={id} data-tx-ai-target={id==="ai"?"":undefined} onClick={()=>selectTab(id)} aria-current={tab===id?"page":undefined} className={`tx-nav-item ${small?"is-small":""} ${tab===id?"is-active":""}`}><span className="tx-nav-icon"><Icon size={small?15:17}/></span><span className="min-w-0 flex-1 text-left"><span className="block truncate">{label}</span>{hint&&<small className="tx-nav-hint">{hint}</small>}</span>{id==="admin"&&<span className="tx-owner-pill">OWNER</span>}</button>;
+ const navButton=(id:Tab,Icon:any,label:string,hint?:string,small=false)=><button key={id} title={hint?`${label} — ${hint}`:label} aria-label={label} data-tx-ai-target={id==="ai"?"":undefined} onClick={()=>selectTab(id)} aria-current={tab===id?"page":undefined} className={`tx-nav-item ${small?"is-small":""} ${tab===id?"is-active":""}`}><span className="tx-nav-icon"><Icon size={small?15:17}/></span><span className="min-w-0 flex-1 text-left"><span className="block truncate">{label}</span>{hint&&<small className="tx-nav-hint">{hint}</small>}</span>{id==="admin"&&<span className="tx-owner-pill">OWNER</span>}</button>;
  const planLabel=String(isOwner?"OWNER":(userData?.plan||"free")).toUpperCase();
- return <div className={`tx-saas-shell ${tab === "ai" ? "tx-shell-ai" : "tx-shell-page"} bg-[var(--tx-bg)] text-[var(--tx-text)]`}>
+ return <div className={`tx-saas-shell ${sidebarCollapsed?"is-sidebar-collapsed":""} ${tab === "ai" ? "tx-shell-ai" : "tx-shell-page"} bg-[var(--tx-bg)] text-[var(--tx-text)]`}>
   <WelcomeSplash name={displayName} userId={String(user?.id||"")}/>
   <AIChatSpotlight tab={tab} userId={String(user?.id||"")} onOpen={()=>selectTab("ai")}/>
-  <aside className="tx-sidebar fixed inset-y-0 left-0 z-50 hidden w-[248px] border-r border-[var(--tx-border)] p-4 lg:flex lg:flex-col">
-   <div className="tx-sidebar-brand flex items-center justify-between gap-3"><Logo/></div>
+  <aside className={`tx-sidebar fixed inset-y-0 left-0 z-50 hidden w-[248px] border-r border-[var(--tx-border)] p-4 lg:flex lg:flex-col ${sidebarCollapsed?"is-collapsed":""}`}>
+   <div className="tx-sidebar-brand flex items-center justify-between gap-3"><Logo/><button type="button" onClick={()=>setSidebarCollapsed(value=>{try{localStorage.setItem("tubex-sidebar-collapsed",value?"0":"1")}catch{}return !value})} className="tx-sidebar-toggle" aria-label={sidebarCollapsed?"Expandir menu lateral":"Recolher menu lateral"} title={sidebarCollapsed?"Expandir menu":"Recolher menu"}>{sidebarCollapsed?<ChevronRight size={17}/>:<ChevronLeft size={17}/>}</button></div>
    <nav className="tx-sidebar-nav" aria-label="Navegação principal">
     <section className="tx-nav-group">{mainItems.map(([id,Icon,label,hint])=>navButton(id,Icon,label,hint))}</section>
     <section className="tx-nav-group tx-nav-secondary"><p className="tx-nav-heading">Mais</p>{secondaryItems.map(([id,Icon,label])=>navButton(id,Icon,label,undefined,true))}</section>
@@ -223,8 +225,8 @@ export default function DashboardLayout({user}:{user:any}){
    </nav>
    <div className="tx-sidebar-bottom mt-auto space-y-2">
     {!["expert","owner"].includes(plan)&&<button onClick={()=>selectTab("account")} className="tx-upgrade-card"><Sparkles size={15}/><span><b>Seja Expert</b><small>Análises ilimitadas e IA avançada</small></span></button>}
-    <a href="https://chromewebstore.google.com/detail/tubex-seo-analyzer-for-yo/lgddmmhnmkmkfhaodogcoecdecegemgk" target="_blank" rel="noreferrer" className="tx-extension-link"><span className="tx-extension-icon"><Puzzle size={15}/></span><span className="min-w-0 flex-1"><b>Extensão TubeX</b><small>Use dentro do YouTube</small></span><ExternalLink size={13}/></a>
-    <div className="tx-sidebar-account"><div className="tx-sidebar-user"><div className="tx-sidebar-avatar">{displayName.slice(0,1).toUpperCase()}</div><div className="min-w-0 flex-1"><p className="truncate text-[13px] font-bold">{displayName}</p><p className="truncate text-[11px] text-[var(--tx-muted)]">Plano {planLabel}</p></div></div><button onClick={logout} className="tx-logout-wide"><LogOut size={16}/><span>Sair da conta</span></button></div>
+    <a href="https://chromewebstore.google.com/detail/tubex-seo-analyzer-for-yo/lgddmmhnmkmkfhaodogcoecdecegemgk" target="_blank" rel="noreferrer" title="Extensão TubeX — Use dentro do YouTube" className="tx-extension-link"><span className="tx-extension-icon"><Puzzle size={15}/></span><span className="min-w-0 flex-1"><b>Extensão TubeX</b><small>Use dentro do YouTube</small></span><ExternalLink size={13}/></a>
+    <div className="tx-sidebar-account"><div className="tx-sidebar-user" title={`${displayName} · Plano ${planLabel}`}><div className="tx-sidebar-avatar">{displayName.slice(0,1).toUpperCase()}</div><div className="min-w-0 flex-1"><p className="truncate text-[13px] font-bold">{displayName}</p><p className="truncate text-[11px] text-[var(--tx-muted)]">Plano {planLabel}</p></div></div><button onClick={logout} title="Sair da conta" aria-label="Sair da conta" className="tx-logout-wide"><LogOut size={16}/><span>Sair da conta</span></button></div>
    </div>
   </aside>
   <main className="tx-app-main min-w-0 w-full lg:pl-[248px]">

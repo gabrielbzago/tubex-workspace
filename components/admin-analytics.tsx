@@ -12,6 +12,17 @@ type MonthlyUser={accountKey:string;account:string;email:string|null;actions:num
 type ChatAnalytics={generatedAt?:string;warnings?:string[];totals:{activeUsers:number;messages:number;opens:number;credits:number;failures?:number};users:{user_id:string;name:string|null;email:string|null;plan:string;site?:boolean;sources?:string[];opens:number;messages:number;credits:number;failures?:number;last_error?:string|null;month_credits?:number;last_used:string|null}[];recent:{user_id:string|null;event_name:string;created_at:string;plan:string;credits:number}[]};
 type Payload={days:number;month:string;monthlyLeaderboardAvailable:boolean;monthlyTopUsers:MonthlyUser[];monthlyTopModules:{name:string;label:string;actions:number}[];totals:Record<string,number>;funnel:{name:string;value:number}[];modules:{name:string;label:string;value:number;actions:number}[];events:{name:string;value:number}[];daily:Daily[];userActivityDaily:UserActivityDay[];userActivity:UserActivity[];insights?:Insights;extensionUsers:ExtensionUser[];recent:{user_id:string|null;install_id:string;event_name:string;module:string|null;module_label:string|null;created_at:string}[]};
 const number=(v:number|undefined)=>new Intl.NumberFormat("pt-BR").format(v||0);
+const AI_CHAT_ERROR_HELP:Record<string,string>={
+ AI_CAPACITY_BUSY:"Capacidade temporária: os modelos estavam ocupados. O chat tentou novamente e devolveu os créditos desta solicitação sem resposta.",
+ GROQ_RATE_LIMIT:"Limite temporário do provedor de IA. A solicitação não foi concluída e os créditos foram devolvidos.",
+ GROQ_PROVIDER_ERROR:"O provedor de IA apresentou uma falha. Os créditos foram devolvidos; verifique os logs do servidor se continuar ocorrendo.",
+ AI_TIMEOUT:"A resposta excedeu o tempo limite. Os créditos foram devolvidos.",
+ AI_REQUEST_FAILED:"Falha inesperada ao processar a solicitação. Os créditos foram devolvidos.",
+ AI_EMPTY:"O provedor não retornou texto. Os créditos foram devolvidos.",
+ AI_TOO_LONG:"A resposta excedeu o limite de tamanho. Os créditos foram devolvidos.",
+ PROMPT_TOO_LARGE:"A conversa excedeu o limite de contexto. Os créditos foram devolvidos.",
+ AI_CREDITS_EXHAUSTED:"A solicitação não foi iniciada porque a conta não tinha créditos suficientes.",
+};
 const PAID=new Set(["start","member","pro","expert","legend","owner","admin"]);
 function PlanBadges({plan,site,sources}:{plan?:string|null;site?:boolean;sources?:string[]}){
  const p=String(plan||"free").toLowerCase();

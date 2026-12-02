@@ -62,8 +62,10 @@ Para evitar dois planos chamados Pro:
 Os nomes e preços comerciais não são alterados automaticamente por este pacote. O backend de assinaturas atual reconhece `free`, `start`, `pro` e `expert`; os limites acima usam esses identificadores existentes. Antes de vender Creator como plano separado, crie seu produto/preço no Stripe e atualize checkout, webhook e resolução de plano em conjunto. Não reutilize Price IDs de outros planos.
 
 ## 6. O que já está conectado
-- Chat de texto do Workspace chama Groq via `https://api.groq.com/openai/v1/chat/completions`.
+- Chat de texto do Workspace tenta primeiro a Groq via `https://api.groq.com/openai/v1/chat/completions`.
 - Modelo inicial: `openai/gpt-oss-20b`.
+- Se todos os modelos Groq estiverem ocupados, limitados ou indisponíveis, o servidor tenta a OpenAI usando `OPENAI_API_KEY` e `OPENAI_CHAT_MODEL` (padrão `gpt-4.1-mini`). Essa contingência é paga por uso e só é chamada depois da Groq.
+- Se a Groq atingir limite temporário, o chat mantém a solicitação na fila; se a OpenAI também estiver indisponível, repete a tentativa sem descontar créditos TubeX enquanto aguarda.
 - Histórico local da conversa é enviado ao modelo.
 - O contexto de canal atualmente enviado pelo frontend é incluído nas instruções do modelo. Isso não substitui uma integração server-side autenticada com YouTube Analytics.
 - O endpoint devolve plano, franquia e consumo ao chat.
@@ -83,16 +85,16 @@ A rota `/api/ai/chat` usa um limitador distribuído no Supabase para compartilha
 
 **Antes do deploy:**
 1. No Supabase SQL Editor, execute `supabase/migrations/20261125_tubex_groq_tpm_guard.sql`.
-2. Na Vercel, configure `GROQ_TPM_LIMIT=6800` para o modelo com limite de 8.000 TPM. O valor reserva margem de segurança para variações de tokenização e outras chamadas.
+2. Na Vercel, configure `GROQ_TPM_LIMIT=7600` para o modelo com limite de 8.000 TPM. O valor mantém uma margem de 5% para variações de tokenização e outras chamadas.
 3. Faça deploy da aplicação depois da migração.
 
 O endpoint agora:
-- Reserva tokens globalmente numa janela móvel de 60 segundos, com trava transacional no Postgres.
+- Reserva tokens globalmente numa janela móvel de 60 segundos, com trava transacional no Postgres e orçamento de até 7.600 TPM por modelo para cotas de 8.000 TPM.
 - Recusa temporariamente chamadas concorrentes que ultrapassariam o orçamento compartilhado e informa `Retry-After`.
 - Limita histórico e contexto enviados ao modelo para evitar prompts gigantes.
 - Ajusta a reserva para o consumo real retornado pela Groq.
 - Devolve os créditos do usuário quando a chamada não é executada por falta de capacidade, erro do provedor ou timeout.
 
-A reserva global é por modelo. Se o limite da organização mudar, ajuste `GROQ_TPM_LIMIT` na Vercel. O limite padrão no código é 6.800 TPM para uma conta com 8.000 TPM.
+A reserva global é por modelo. Se o limite da organização mudar, ajuste `GROQ_TPM_LIMIT` na Vercel. A rota respeita `retry-after` e os cabeçalhos de reset da Groq em respostas 429; o limite gratuito diário continua sendo aplicado pela Groq. Antes de tentar a OpenAI paga, a rota tenta `openai/gpt-oss-120b` pela própria Groq, com cota independente por modelo. IDs de modelos Llama desativados são descartados mesmo se ainda estiverem configurados na Vercel.
 
 **Importante:** a migração SQL é obrigatória. Sem ela, o endpoint não terá o limitador distribuído e as chamadas falharão de forma segura. Esta proteção cobre o endpoint de chat deste projeto; se outros projetos/serviços usarem a mesma organização Groq e modelo, eles também consomem a cota da Groq e precisam compartilhar o mesmo limitador ou ter orçamento separado.

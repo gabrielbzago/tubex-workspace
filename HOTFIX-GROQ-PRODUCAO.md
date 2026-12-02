@@ -13,7 +13,7 @@
 2. Abra Supabase > SQL Editor.
 3. Execute integralmente `supabase/migrations/20261125_tubex_groq_tpm_guard.sql`.
 4. Confirme que a tabela `tubex_groq_token_reservations` e as funções `reserve_tubex_groq_tokens`, `settle_tubex_groq_tokens` e `release_tubex_groq_tokens` foram criadas.
-5. Na Vercel, adicione `GROQ_TPM_LIMIT` com valor `6800` para a conta/modelo que mostra 8.000 TPM. Mantenha `GROQ_API_KEY` e `GROQ_CHAT_MODEL` atuais.
+5. Na Vercel, configure `GROQ_TPM_LIMIT=7600` para a conta/modelo que mostra 8.000 TPM. Mantenha `GROQ_API_KEY` e `GROQ_CHAT_MODEL` atuais.
 6. Faça deploy do código.
 7. Teste com duas contas/usuários enviando mensagens ao mesmo tempo. A segunda chamada deve esperar/rejeitar temporariamente com mensagem clara, sem descontar créditos TubeX.
 8. Confira os logs da Vercel e o painel Usage da Groq durante os primeiros minutos.
