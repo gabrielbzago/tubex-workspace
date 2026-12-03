@@ -85,15 +85,49 @@ function getInvoicePriceId(invoice: Stripe.Invoice) {
   ).trim();
 }
 
-function inferPlan(amount: number, priceId: string, metadataPlan?: string) {
+// [fix planos 2026-12-03] Mesma regra do backend (tubex-backend/api/stripe-webhook.js):
+// o PREÇO ATUAL da assinatura decide o plano. Antes este webhook lia
+// metadata.plan (o checkout grava tubex_plan) e comparava valores antigos
+// (29,99), então gravava "free" para quem assinava Pro a R$29,90.
+// Quem manda no plano é o webhook do backend; este só usa o plano para criar
+// a linha que ainda não existe e para registrar a venda do afiliado.
+const KNOWN_PLANS = new Set(["start", "pro", "expert", "legend"]);
+const AMOUNT_PLAN_MAP: Record<number, string> = {
+  1990: "start", 19900: "start",
+  2990: "pro", 2999: "pro", 29900: "pro", 29990: "pro",
+  4990: "expert", 4999: "expert", 49900: "expert", 49990: "expert",
+  9990: "legend", 99900: "legend",
+};
+const ENV_PRICE_PLAN_MAP: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const plan of ["start", "pro", "expert", "legend"]) {
+    for (const cycle of ["MONTHLY", "ANNUAL"]) {
+      for (const key of [`STRIPE_PRICE_${plan.toUpperCase()}_${cycle}`, `STRIPE_LINK_${plan.toUpperCase()}_${cycle}`]) {
+        for (const id of String(process.env[key] || "").split(",").map((v) => v.trim())) {
+          if (/^price_[A-Za-z0-9]+$/.test(id)) map[id] = plan;
+        }
+      }
+    }
+  }
+  return map;
+})();
+
+function planFromSubscription(subscription: Stripe.Subscription | null | undefined): string | null {
+  const price: any = subscription?.items?.data?.[0]?.price || {};
+  const priceId = String(price?.id || "");
   if (PRICE_PLAN_MAP[priceId]) return PRICE_PLAN_MAP[priceId];
-  if (metadataPlan) return String(metadataPlan).toLowerCase();
-
-  // Fallback only for the current TubeX annual/monthly prices.
-  if (Math.abs(amount - 29.99) < 0.02 || Math.abs(amount - 299.9) < 0.05) return "pro";
-  if (Math.abs(amount - 49.99) < 0.02 || Math.abs(amount - 499.9) < 0.05) return "expert";
-
-  return "free";
+  if (ENV_PRICE_PLAN_MAP[priceId]) return ENV_PRICE_PLAN_MAP[priceId];
+  const product = typeof price?.product === "object" ? price.product : null;
+  const metaPlan = normalize(price?.metadata?.tubex_plan || product?.metadata?.tubex_plan);
+  if (KNOWN_PLANS.has(metaPlan)) return metaPlan;
+  if (String(price?.currency || "").toLowerCase() === "brl") {
+    const byAmount = AMOUNT_PLAN_MAP[Number(price?.unit_amount)];
+    if (byAmount) return byAmount;
+  }
+  const subMeta: any = subscription?.metadata || {};
+  const subPlan = normalize(subMeta.tubex_plan || subMeta.plan);
+  if (KNOWN_PLANS.has(subPlan)) return subPlan;
+  return null;
 }
 
 async function findUser(customerId: string, email: string) {
@@ -154,7 +188,8 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
       if (subscription.created) subscriptionStartedAt = new Date(subscription.created * 1000).toISOString();
       const priceId = String(subscription.items.data[0]?.price?.id || "");
       const unitAmount = Number(subscription.items.data[0]?.price?.unit_amount || 0) / 100;
-      plan = inferPlan(unitAmount, priceId, plan === "free" ? undefined : plan);
+      void priceId; void unitAmount;
+      plan = planFromSubscription(subscription) || (KNOWN_PLANS.has(plan) ? plan : "free");
 
       if (affiliateCode) {
         await getStripe().subscriptions.update(subscriptionId, {
@@ -171,6 +206,8 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
     }
   }
 
+  // [fix planos 2026-12-03] Cria a linha só se ainda não existir. Plano e
+  // status de quem já existe ficam com o webhook do backend (sem disputa).
   const { error: userError } = await supabaseAdmin
     .from("users")
     .upsert(
@@ -184,12 +221,21 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
         subscribed_at: subscriptionStartedAt,
         updated_at: new Date().toISOString(),
       },
-      { onConflict: "email" }
+      { onConflict: "email", ignoreDuplicates: true }
     );
 
   if (userError) {
     console.error("❌ CHECKOUT USER UPSERT ERROR:", userError);
     return;
+  }
+
+  // Linha já existente: só registra a data da assinatura (usada no prazo de
+  // reembolso), sem mexer em plano/status.
+  if (subscriptionId) {
+    await supabaseAdmin
+      .from("users")
+      .update({ subscribed_at: subscriptionStartedAt })
+      .eq("email", email);
   }
 
   if (!affiliateCode || !subscriptionId) return;
@@ -316,7 +362,7 @@ async function handleInvoicePaid(invoice: Stripe.Invoice) {
   let user: any = await findUser(customerId, email);
 
   if (!user && email) {
-    const plan = inferPlan(amount, priceId, metadata.plan);
+    const plan = planFromSubscription(subscription) || "free";
     const { data, error } = await supabaseAdmin
       .from("users")
       .upsert(
@@ -355,18 +401,13 @@ async function handleInvoicePaid(invoice: Stripe.Invoice) {
     metadata.affiliate_code || referral?.affiliate_code || ""
   );
 
-  const userPlan = inferPlan(amount, priceId, metadata.plan || referral?.plan || user.plan);
-
-  await supabaseAdmin
-    .from("users")
-    .update({
-      plan: userPlan,
-      status: "active",
-      stripe_customer_id: customerId || user.stripe_customer_id || null,
-      stripe_subscription_id: subscriptionId,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", user.id);
+  // [fix planos 2026-12-03] Só para registrar a venda do afiliado. Não grava
+  // plano/status no usuário: isso é do webhook do backend.
+  void priceId;
+  const userPlan =
+    planFromSubscription(subscription) ||
+    (KNOWN_PLANS.has(normalize(referral?.plan)) ? normalize(referral?.plan) : null) ||
+    normalize(user.plan) || "free";
 
   if (!affiliateCode) return;
 
@@ -454,9 +495,9 @@ async function handleSubscriptionCanceled(subscription: Stripe.Subscription) {
 
   const { error: userError } = await supabaseAdmin
     .from("users")
+    // [fix planos 2026-12-03] Plano/status: o webhook do backend decide (ele
+    // confere se o cliente tem outra assinatura ativa antes de pôr free).
     .update({
-      plan: "free",
-      status: "inactive",
       canceled_at: subscription.ended_at ? new Date(subscription.ended_at * 1000).toISOString() : subscription.canceled_at ? new Date(subscription.canceled_at * 1000).toISOString() : now,
       cancel_reason: subscription.cancellation_details?.reason || null,
       cancel_comment: subscription.cancellation_details?.comment || null,
