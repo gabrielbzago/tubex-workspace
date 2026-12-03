@@ -301,7 +301,9 @@ async function detail(emailRaw: string, idRaw: string) {
   const installMap = new Map<string, any>();
   for (const i of installs) { installMap.set(str(i.install_id), i); if (i.email) emails.add(lower(i.email)); if (isUuid(str(i.user_id))) ids.add(str(i.user_id)); }
   for (const u of auth) if (u.email && emails.has(u.email)) ids.add(u.id);
-  const installIds = [...installMap.keys(), ...[...ids].map((id) => `web-${id}`)];
+  // Em produção tubex_events.install_id é uuid: um valor "web-<id>" derruba a consulta inteira.
+  // Eventos do site já chegam pela consulta por user_id.
+  const installIds = [...installMap.keys()].filter(isUuid);
 
   const [byUser, byInstall, aiLog, aiCredits, cancellations, sales] = await Promise.all([
     pagedEvents("user_id", idList()),
