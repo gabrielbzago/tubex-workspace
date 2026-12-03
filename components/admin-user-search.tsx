@@ -18,7 +18,7 @@ type Detail = {
   last: { activityAt: string | null; actionAt: string | null; openAt: string | null; loginAt: string | null; extensionAt: string | null; aiAt: string | null };
   usageSignal: Signal;
   extensionStatus: { state: ExtState; lastSeen: string | null; silentDays: number | null; uninstalledAt: string | null };
-  summary: { events: number; actions: number; actions30: number; realActions30: number; actions7: number; activeDays30: number; sessions30: number; firstEventAt: string | null; site: number; extension: number; quotaHits: number; lastQuotaAt: string | null; upgradeClicks: number; checkouts: number; aiRequests: number; aiOk: number; aiFailed: number; aiCreditsMonth: number; truncated: boolean };
+  summary: { events: number; actions: number; actions30: number; realActions30: number; actions7: number; activeDays30: number; sessions30: number; firstEventAt: string | null; site: number; extension: number; quotaHits: number; lastQuotaAt: string | null; upgradeClicks: number; checkouts: number; aiRequests: number; aiOk: number; aiFailed: number; aiCreditsMonth: number; truncated: boolean; eventsError?: string | null };
   daily: { day: string; count: number }[];
   modules: { key: string; name: string; count: number; count30: number; lastAt: string; site: number; extension: number }[];
   extension: { email: string | null; version: string | null; firstSeen: string | null; lastSeen: string | null; linked: boolean }[];
@@ -251,9 +251,10 @@ function DetailBody({ d }: { d: Detail }) {
         <b>{signal.title}</b>
         <p>{signal.text}</p>
       </div>
-      <span className="tx-us-verdict-when">Última ação real<br/><b>{d.last.actionAt ? ago(d.last.actionAt) : "nunca"}</b></span>
+      <span className="tx-us-verdict-when">Última ação real<br/><b>{d.last.actionAt ? ago(d.last.actionAt) : "nunca"}</b>{d.last.actionAt && d.last.aiAt === d.last.actionAt ? <><br/>no TubeX AI</> : null}</span>
     </div>
 
+    {d.summary.eventsError && <p className="tx-us-error">Não consegui ler os eventos desta pessoa agora ({d.summary.eventsError}). Os números de uso abaixo podem estar zerados por isso; clique em atualizar.</p>}
     <div className="tx-us-kpis">
       <div><span><MousePointerClick size={13}/> Ações reais (30d)</span><b>{n(d.summary.realActions30)}</b><small>{n(d.summary.actions7)} nos últimos 7 dias</small></div>
       <div><span><Activity size={13}/> Dias ativos (30d)</span><b>{n(d.summary.activeDays30)}</b><small>{n(d.summary.sessions30)} sessões</small></div>

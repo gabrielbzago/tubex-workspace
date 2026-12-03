@@ -209,16 +209,34 @@ function surface(event: any): "site" | "extension" | "unknown" {
   return event?.install_id ? "extension" : "unknown";
 }
 
+/**
+ * Eventos de uma pessoa, um valor por vez (eq usa o índice user_id/install_id).
+ * Antes era um único `in(...)` ordenado por data: o banco podia varrer a tabela inteira pelo
+ * índice de data e estourar o tempo, e o painel mostrava zero eventos sem avisar.
+ * Se a consulta ordenada falhar, tenta sem ordem (ordenamos aqui).
+ */
 async function pagedEvents(column: "user_id" | "install_id", values: string[]) {
-  if (!values.length) return { rows: [] as any[], truncated: false };
+  const list = [...new Set(values.filter(Boolean))].slice(0, 40);
+  if (!list.length) return { rows: [] as any[], truncated: false, error: null as string | null };
   const cols = "id,user_id,install_id,session_id,event_name,module,properties,created_at";
-  const result = await fetchAllPages(
-    (from, to) => (supabaseAdmin as any).from("tubex_events").select(cols).in(column, values.slice(0, 200))
-      .not("event_name", "in", NOISE).order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, to),
-    { maxRows: MAX_EVENTS, timeBudgetMs: 18_000 },
-  );
-  if (result.error) console.warn("[admin user-search] events:", result.error);
-  return { rows: result.rows, truncated: result.truncated };
+  const perValue = Math.max(1000, Math.floor(MAX_EVENTS / list.length));
+  const one = async (value: string) => {
+    const base = () => (supabaseAdmin as any).from("tubex_events").select(cols).eq(column, value).not("event_name", "in", NOISE);
+    let result = await fetchAllPages((from, to) => base().order("created_at", { ascending: false }).range(from, to), { maxRows: perValue, timeBudgetMs: 12_000 });
+    if (result.error) {
+      console.warn(`[admin user-search] events ${column} ordenado:`, result.error);
+      result = await fetchAllPages((from, to) => base().range(from, to), { maxRows: perValue, timeBudgetMs: 10_000 });
+    }
+    if (result.error) console.warn(`[admin user-search] events ${column}:`, result.error);
+    return result;
+  };
+  const results: Awaited<ReturnType<typeof one>>[] = [];
+  for (let i = 0; i < list.length; i += 6) results.push(...await Promise.all(list.slice(i, i + 6).map(one)));
+  return {
+    rows: results.flatMap((r) => r.rows),
+    truncated: results.some((r) => r.truncated),
+    error: results.find((r) => r.error)?.error || null,
+  };
 }
 
 async function stripeSubscription(row: any) {
@@ -276,7 +294,8 @@ async function detail(emailRaw: string, idRaw: string) {
 
   // Extensão: instalações do mesmo e-mail Google ou vinculadas à conta do site.
   const installs = [
-    ...(emailList().length ? await safeRows(supabaseAdmin.from("tubex_installations").select("install_id,email,name,picture,user_id,extension_version,first_seen,last_seen").in("email", emailList())) : []),
+    ...(emailList().length ? await safeRows(supabaseAdmin.from("tubex_installations").select("install_id,email,name,picture,user_id,extension_version,first_seen,last_seen")
+      .or(emailList().map((e) => `email.ilike."${e.replace(/["\\%_,()]/g, "")}"`).join(","))) : []),
     ...(idList().length ? await safeRows(supabaseAdmin.from("tubex_installations").select("install_id,email,name,picture,user_id,extension_version,first_seen,last_seen").in("user_id", idList())) : []),
   ];
   const installMap = new Map<string, any>();
@@ -351,7 +370,7 @@ async function detail(emailRaw: string, idRaw: string) {
   const lastAiAt = maxDate(aiLog[0]?.created_at, ...aiCredits.map((r: any) => Number(r.used) ? r.updated_at : null));
   const lastUseAt = maxDate(usage[0]?.created_at);
   const actions = usage.filter((e) => !PASSIVE.has(lower(e.event_name)));
-  const lastActionAt = maxDate(actions[0]?.created_at);
+  const lastEventActionAt = maxDate(actions[0]?.created_at);
   const lastOpenAt = maxDate(usage.find((e) => PASSIVE.has(lower(e.event_name)))?.created_at);
 
   // Extensão: desinstalada (evento da página de desinstalação), silenciosa ou ativa.
@@ -365,6 +384,8 @@ async function detail(emailRaw: string, idRaw: string) {
   const uninstalledAt = maxDate(...uninstallByInstall.values());
   // A sincronização automática da extensão não é atividade da pessoa.
   const lastActivityAt = maxDate(lastUseAt, lastLoginAt, lastAiAt);
+  // Ação real = recurso usado ou TubeX AI (mesma regra das etiquetas da tabela).
+  const lastActionAt = maxDate(lastEventActionAt, lastAiAt);
   const within7 = (v: any) => Boolean(v) && now - ms(v) <= 7 * DAY;
   const usageSignal = within7(lastActionAt) || within7(lastAiAt) ? "action" : within7(lastOpenAt) ? "open" : within7(lastLoginAt) ? "login" : extensionState === "active" ? "sync_only" : "none";
   const daysSince = lastActivityAt ? Math.floor((now - ms(lastActivityAt)) / DAY) : null;
@@ -412,6 +433,7 @@ async function detail(emailRaw: string, idRaw: string) {
       aiFailed: aiLog.length - aiOk.length,
       aiCreditsMonth: creditsMonth,
       truncated: byUser.truncated || byInstall.truncated,
+      eventsError: byUser.error || byInstall.error || null,
     },
     daily,
     modules: [...moduleMap.values()].sort((a, b) => b.count - a.count).slice(0, 12),
