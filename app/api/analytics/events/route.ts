@@ -128,7 +128,14 @@ export async function POST(request: Request) {
     const userId = identity.userId;
     const rows = events.flatMap((e:any) => {
       const eventName = cleanText(e?.event_name,80);
-      const installId = cleanText(e?.install_id,64);
+      let installId = cleanText(e?.install_id,64);
+      // Site (e versões antigas em cache) mandam "web-<id da conta>"; a coluna é uuid em produção
+      // e recusava o lote inteiro. Guarda o id da conta e marca a origem como site.
+      if (installId && installId.startsWith("web-")) {
+        const webId = installId.slice(4);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(webId) || !userId || webId !== userId) return [];
+        installId = webId;
+      }
       if (!eventName || !ALLOWED.has(eventName) || !installId) return [];
       // A extensão mantém queued_at desde a ocorrência do evento; preservar
       // esse instante evita jogar lotes offline inteiros no dia da sincronização.

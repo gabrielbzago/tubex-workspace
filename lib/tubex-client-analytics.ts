@@ -13,7 +13,7 @@ export async function recordWebProductEvent(session: Session | null, eventName: 
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
       body: JSON.stringify({
-        install_id: `web-${session.user.id}`,
+        install_id: session.user.id, // uuid: "web-<id>" era recusado pelo banco
         session_id: sessionId,
         event_name: eventName,
         module,

@@ -152,7 +152,9 @@ async function recordChatEvent(request: Request, user: any, eventName: string, p
     const row = {
       id: randomUUID(),
       user_id: user.id,
-      install_id: `web-${user.id}`,
+      // install_id é uuid em produção: "web-<id>" era recusado. O site usa o próprio id da conta
+      // (a origem "site" vem de properties.source = web_dashboard).
+      install_id: user.id,
       session_id: sessionId,
       event_name: eventName,
       module: "ai_chat",
