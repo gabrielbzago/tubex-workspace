@@ -5,6 +5,7 @@ import AdminSubscriberBehavior from "./admin-subscriber-behavior";
 import AdminAffiliates from "./admin-affiliates";
 import CancellationAdmin from "./cancellation-center";
 import AdminEmailCampaigns from "./admin-email-campaigns";
+import AdminUserSearch from "./admin-user-search";
 
 type Sub = "analytics" | "subscribers" | "usage" | "cancellations" | "affiliates" | "emails";
 const TABS: [Sub, string][] = [["analytics", "Analytics"], ["subscribers", "Assinantes"], ["usage", "Uso (free)"], ["cancellations", "Cancelamentos"], ["affiliates", "Afiliados"], ["emails", "E-mails"]];
@@ -27,6 +28,7 @@ export default function AdminHub({ initial = "analytics", onChange }: { initial?
       <nav className="tx-tabs" role="tablist" aria-label="Administração">
         {TABS.map(([id, label]) => <button key={id} role="tab" aria-selected={sub === id} className={sub === id ? "is-active" : ""} onClick={() => setSub(id)}>{label}</button>)}
       </nav>
+      {(sub === "analytics" || sub === "subscribers" || sub === "usage") && <AdminUserSearch/>}
       <div className="tx-fade-in" key={sub}>
         {sub === "analytics" && <AdminAnalytics />}
         {sub === "subscribers" && <AdminSubscriberBehavior selectedAccountKey={subscriberLookup?.accountKey} />}

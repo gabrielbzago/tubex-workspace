@@ -3,6 +3,7 @@ import { cachedOwnerReport } from "@/lib/tubex-route-cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 import { fetchAllPages } from "@/lib/tubex-paged";
+import Stripe from "stripe";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -113,6 +114,59 @@ async function fetchRecentEvents() {
   return { rows, truncated: truncated || total === null || total > 20_000 };
 }
 
+/**
+ * Assinaturas direto do Stripe (fonte da verdade para data de início e cancelamento agendado).
+ * `users.subscribed_at` só é gravado no checkout desde o webhook novo; contas antigas ou criadas
+ * pelo invoice.paid ficavam com "data não registrada".
+ */
+type StripeSubLite = { id: string; customer: string; email: string; status: string; startedAt: string | null; cancelAtPeriodEnd: boolean; cancelAt: string | null; canceledAt: string | null; endedAt: string | null; periodEnd: string | null };
+async function fetchStripeSubscriptions(): Promise<StripeSubLite[]> {
+  const key = process.env.STRIPE_SECRET_KEY;
+  if (!key) return [];
+  const toIso = (sec: any) => Number(sec) > 0 ? new Date(Number(sec) * 1000).toISOString() : null;
+  const out: StripeSubLite[] = [];
+  const deadline = Date.now() + 12_000;
+  try {
+    const stripe = new Stripe(key);
+    let startingAfter: string | undefined;
+    for (let page = 0; page < 30 && Date.now() < deadline; page++) {
+      const res: any = await stripe.subscriptions.list({ status: "all", limit: 100, expand: ["data.customer"], ...(startingAfter ? { starting_after: startingAfter } : {}) });
+      for (const sub of res.data || []) {
+        const customer: any = sub.customer;
+        const item: any = sub.items?.data?.[0] || {};
+        out.push({
+          id: String(sub.id),
+          customer: typeof customer === "string" ? customer : String(customer?.id || ""),
+          email: typeof customer === "object" && customer ? emailKey(customer.email) : "",
+          status: String(sub.status || ""),
+          startedAt: toIso(sub.start_date || sub.created),
+          cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
+          cancelAt: toIso(sub.cancel_at),
+          canceledAt: toIso(sub.canceled_at),
+          endedAt: toIso(sub.ended_at),
+          periodEnd: toIso(item.current_period_end || sub.current_period_end),
+        });
+      }
+      if (!res.has_more || !res.data?.length) break;
+      startingAfter = res.data[res.data.length - 1].id;
+    }
+  } catch (error: any) {
+    console.warn("[admin behavior] Stripe indisponível:", error?.message || error);
+  }
+  return out;
+}
+
+/** Desinstalações registradas pela página de desinstalação da extensão (todas, sem recorte). */
+async function fetchUninstalls() {
+  const { rows, error } = await fetchAllPages(
+    (from, to) => (supabaseAdmin as any).from("tubex_events").select("install_id,user_id,created_at")
+      .eq("event_name", "extension_uninstalled").order("created_at", { ascending: false }).range(from, to),
+    { maxRows: 20_000, timeBudgetMs: 8_000 },
+  );
+  if (error) console.warn("[admin behavior] desinstalações:", error);
+  return rows;
+}
+
 async function fetchAuthUsers() {
   const users: any[] = [];
   for (let page = 1; page <= 100; page++) {
@@ -127,6 +181,11 @@ async function fetchAuthUsers() {
   }
   return users;
 }
+
+// Eventos que acontecem sozinhos ou só por abrir algo (não provam que a pessoa usou um recurso).
+const PASSIVE_EVENTS = new Set(["module_opened", "module_closed", "extension_started", "extension_updated", "youtube_opened", "summary_viewed",
+  "welcome_opened", "welcome_skipped", "welcome_completed", "creator_workspace_opened", "chat_opened", "ai_chat_opened", "upgrade_prompt_viewed", "pricing_viewed"]);
+const EXTENSION_SILENT_DAYS = 7;
 
 function normalizePlan(value: any) {
   const plan = str(value || "free").toLowerCase();
@@ -173,7 +232,7 @@ async function buildReport(request: Request) {
   const cutoff7 = now - 7 * DAY;
 
   // A base é reconstruída a partir de users + Auth. Não depende de eventos recentes.
-  const [userRows, authUsers, eventResult, installations, referrals, sales, aiCreditRows, cancellationRows] = await Promise.all([
+  const [userRows, authUsers, eventResult, installations, referrals, sales, aiCreditRows, cancellationRows, stripeSubs, uninstallRows] = await Promise.all([
     fetchAll("users", "*"),
     fetchAuthUsers(),
     fetchRecentEvents(),
@@ -182,7 +241,21 @@ async function buildReport(request: Request) {
     fetchAll("affiliate_sales", "id,customer_email,customer_name,plan,status,stripe_subscription_id,last_payment_date,created_at"),
     fetchAll("tubex_ai_credit_usage", "user_id,used,updated_at"),
     fetchAll("cancellation_requests", "id,user_id,account_email,stripe_subscription_id,reason,feedback,improvement,status,created_at,completed_at,period_end"),
+    fetchStripeSubscriptions(),
+    fetchUninstalls().catch(() => [] as any[]),
   ]);
+  const stripeById = new Map(stripeSubs.map((s) => [s.id, s]));
+  const stripeByCustomer = new Map<string, StripeSubLite[]>();
+  const stripeByEmail = new Map<string, StripeSubLite[]>();
+  for (const sub of stripeSubs) {
+    if (sub.customer) stripeByCustomer.set(sub.customer, [...(stripeByCustomer.get(sub.customer) || []), sub]);
+    if (sub.email) stripeByEmail.set(sub.email, [...(stripeByEmail.get(sub.email) || []), sub]);
+  }
+  const uninstallByInstall = new Map<string, string>();
+  for (const row of uninstallRows) {
+    const id = str(row.install_id);
+    if (id && (!uninstallByInstall.has(id) || ms(row.created_at) > ms(uninstallByInstall.get(id)))) uninstallByInstall.set(id, row.created_at);
+  }
   const eventRows = eventResult.rows;
   // Último uso da IA (Chat/Thumbnail) por conta, a partir do consumo de créditos.
   const lastAiByUser = new Map<string, string>();
@@ -295,12 +368,15 @@ async function buildReport(request: Request) {
     const plan = isOwner ? "owner" : currentSubscriber ? effectivePlan : formerSubscriber ? (PAID_PLANS.has(historicPlan) ? historicPlan : "assinante anterior") : "free";
 
     const events = bucket.events.sort((a, b) => ms(a.created_at) - ms(b.created_at));
-    const nonUsageEvents = new Set(["login_success", "logout", "session_started", "install", "installed", "extension_installed", "payment_succeeded", "subscription_created", "subscription_canceled", "checkout_started", "webhook_received", "heartbeat", "sync", "sync_success"]);
+    const nonUsageEvents = new Set(["extension_uninstalled", "extension_updated", "login_success", "logout", "session_started", "install", "installed", "extension_installed", "payment_succeeded", "subscription_created", "subscription_canceled", "checkout_started", "webhook_received", "heartbeat", "sync", "sync_success"]);
     const resourceEvents = events.filter((e) => {
       const name = str(e.event_name).toLowerCase();
       const module = str(e.module).toLowerCase();
       return !nonUsageEvents.has(name) && !/^(login|auth_login)$/.test(name) && !["billing", "auth", "system", "subscription", "installation"].includes(module);
     });
+    // Ação real = recurso usado (pesquisa, análise, IA, clique). Aberturas de módulo/extensão ficam à parte.
+    const actionEvents = resourceEvents.filter((e) => !PASSIVE_EVENTS.has(str(e.event_name).toLowerCase()));
+    const openEvents = resourceEvents.filter((e) => PASSIVE_EVENTS.has(str(e.event_name).toLowerCase()));
     const loginEvents = events.filter((e) => /login|auth_login/i.test(str(e.event_name)));
     const usage30 = resourceEvents.filter((e) => ms(e.created_at) >= cutoff30);
     const usage7 = resourceEvents.filter((e) => ms(e.created_at) >= cutoff7);
@@ -366,7 +442,31 @@ async function buildReport(request: Request) {
     const lastResourceAt = maxDate(...resourceEvents.map((x) => x.created_at));
     const latestResourceEvent = [...resourceEvents].sort((a, b) => ms(b.created_at) - ms(a.created_at))[0] || null;
     const lastAiAt = maxDate(...[...bucket.ids].map((id) => lastAiByUser.get(id)));
-    const lastActivityAt = maxDate(lastResourceAt, installLastSeen, lastLoginAt, lastAiAt);
+    const lastActionAt = maxDate(...actionEvents.map((x) => x.created_at));
+    const lastOpenAt = maxDate(...openEvents.map((x) => x.created_at));
+    // Última atividade da PESSOA: ação, abertura, login ou IA. A sincronização automática da
+    // extensão (last_seen) não entra: ela roda sozinha com o Chrome aberto e inflava o "Ativo".
+    const lastActivityAt = maxDate(lastResourceAt, lastLoginAt, lastAiAt);
+    const lastPersonAt = maxDate(lastActionAt, lastLoginAt, lastAiAt);
+
+    // Extensão: instalada e dando sinal, silenciosa (provável desinstalação) ou desinstalada.
+    const uninstalledAt = maxDate(...bucket.installs.map((x) => uninstallByInstall.get(str(x.install_id))),
+      ...events.filter((e) => str(e.event_name) === "extension_uninstalled").map((e) => e.created_at));
+    const installsAlive = bucket.installs.filter((x) => {
+      const gone = uninstallByInstall.get(str(x.install_id));
+      return !gone || ms(x.last_seen) > ms(gone) + 60_000;
+    });
+    const aliveLastSeen = maxDate(...installsAlive.map((x) => x.last_seen));
+    const extensionSilentDays = aliveLastSeen ? daysAgo(aliveLastSeen, now) : null;
+    const extensionState: "none" | "active" | "silent" | "uninstalled" = !bucket.installs.length ? "none"
+      : !installsAlive.length ? "uninstalled"
+      : (extensionSilentDays ?? 999) > EXTENSION_SILENT_DAYS ? "silent" : "active";
+    const usageSignal: "action" | "open" | "login" | "sync_only" | "none" =
+      lastActionAt && daysAgo(lastActionAt, now)! <= 7 ? "action"
+      : lastAiAt && daysAgo(lastAiAt, now)! <= 7 ? "action"
+      : lastOpenAt && daysAgo(lastOpenAt, now)! <= 7 ? "open"
+      : lastLoginAt && daysAgo(lastLoginAt, now)! <= 7 ? "login"
+      : extensionState === "active" ? "sync_only" : "none";
     const firstLoginAt = minDate(auth?.created_at, ...loginEvents.map((x) => x.created_at));
     const daysSinceActivity = daysAgo(lastActivityAt, now);
     const legacyOnly = resourceEvents.length === 0;
@@ -374,8 +474,17 @@ async function buildReport(request: Request) {
     if (legacyOnly && (authLastLogin || installLastSeen)) legacyAccounts++;
 
     const subscriptionEvents = events.filter((e) => /subscription_(created|activated)/i.test(str(e.event_name)));
-    const subscribedAt = minDate(
-      row.subscribed_at, row.subscription_started_at,
+    const stripeCandidates = [
+      ...(stripeSubId && stripeById.get(stripeSubId) ? [stripeById.get(stripeSubId)!] : []),
+      ...(str(row.stripe_customer_id) ? stripeByCustomer.get(str(row.stripe_customer_id)) || [] : []),
+      ...[...bucket.emails].flatMap((e) => stripeByEmail.get(e) || []),
+    ];
+    // A assinatura do cadastro; senão a mais recente da pessoa.
+    const stripeSub = (stripeSubId && stripeById.get(stripeSubId)) ||
+      [...stripeCandidates].sort((a, b) => ms(b.startedAt) - ms(a.startedAt))[0] || null;
+    const stripeFirstStart = minDate(...stripeCandidates.map((x) => x.startedAt));
+    const subscribedAt = stripeSub?.startedAt || minDate(
+      row.subscribed_at, row.subscription_started_at, stripeFirstStart,
       ...bucket.referrals.map((x) => x.created_at),
       ...bucket.sales.map((x) => x.created_at),
       ...subscriptionEvents.map((x) => x.created_at)
@@ -392,10 +501,17 @@ async function buildReport(request: Request) {
     const cancelCode = str(row.cancel_code || row.cancellation_code) || null;
     const cancelComment = str(row.cancel_comment || row.cancellation_comment || latestCancellation?.feedback || latestCancellation?.improvement || cancelEvent?.properties?.comment) || null;
     const cancelLabel = cancelReason || (canceledReferral.length ? "Cancelamento registrado no histórico de afiliados" : null);
+    // Cancelamento agendado: ainda tem acesso até o fim do período pago.
+    const scheduledRequest = bucket.cancellations.find((x) => ["scheduled", "processing"].includes(str(x.status).toLowerCase()));
+    const stripeLive = stripeSub && ["active", "trialing", "past_due"].includes(stripeSub.status);
+    const cancelScheduled = currentSubscriber && Boolean((stripeLive && (stripeSub!.cancelAtPeriodEnd || stripeSub!.cancelAt)) || scheduledRequest);
+    const accessUntil = cancelScheduled
+      ? maxDate(stripeLive ? stripeSub!.cancelAt || stripeSub!.periodEnd : null, scheduledRequest?.period_end)
+      : stripeLive ? stripeSub!.periodEnd : null;
+    const cancelScheduledAt = cancelScheduled ? maxDate(stripeLive ? stripeSub!.canceledAt : null, scheduledRequest?.created_at, latestCancellation?.created_at) : null;
 
-    // Qualquer sinal recente conta: uso de recurso, login, sincronização da extensão ou IA.
-    // Antes, havendo algum evento de recurso antigo, o login de hoje era ignorado e a conta
-    // aparecia "Em risco" mesmo estando em uso.
+    // Conta como atividade o que a PESSOA faz: uso de recurso, abertura de módulo, login ou IA.
+    // A sincronização automática da extensão fica de fora (aparece separada em "extension").
     const activityReference = lastActivityAt;
     const activityDays = daysAgo(activityReference, now);
     const hoursSinceActivity = activityReference ? Math.max(0, Math.floor((now - ms(activityReference)) / 3_600_000)) : null;
@@ -418,7 +534,7 @@ async function buildReport(request: Request) {
       else status = "inactive";
     } else if (hoursSinceActivity !== null && hoursSinceActivity <= 24 * 7) {
       status = "active";
-      statusReasons.push("Classificação baseada no último login/sincronização; ainda não há eventos de uso de módulos para esta conta.");
+      statusReasons.push("Classificação baseada no último login ou uso da IA; ainda não há eventos de uso de módulos para esta conta.");
     } else if (hoursSinceActivity !== null && hoursSinceActivity <= 24 * 30) {
       status = "at_risk";
       statusReasons.push("Último acesso conhecido há mais de 7 e até 30 dias; não há telemetria histórica de módulos.");
@@ -427,10 +543,14 @@ async function buildReport(request: Request) {
       statusReasons.push("Sem eventos de uso ou acesso recente identificável.");
     }
     if (legacyOnly) statusReasons.push("Conta anterior à implantação da telemetria: ações e módulos usados antes do início do Analytics não podem ser reconstruídos.");
+    if (cancelScheduled) statusReasons.unshift(`Cancelamento agendado${accessUntil ? `: acesso até ${fmtBR(accessUntil)}` : ""}.`);
+    if (lastActionAt) statusReasons.push(`Última ação real: ${fmtBR(lastActionAt)}.`);
     if (lastLoginAt) statusReasons.push(`Último login: ${fmtBR(lastLoginAt)}.`);
     if (lastAiAt) statusReasons.push(`Último uso da IA: ${fmtBR(lastAiAt)}.`);
-    if (installLastSeen) statusReasons.push(`Última sincronização da extensão: ${fmtBR(installLastSeen)}.`);
-    if (lastResourceAt) statusReasons.push(`Último uso de recurso: ${fmtBR(lastResourceAt)}.`);
+    if (extensionState === "uninstalled") statusReasons.push(`Desinstalou a extensão em ${fmtBR(uninstalledAt)}.`);
+    else if (extensionState === "silent") statusReasons.push(`Extensão sem sinal há ${extensionSilentDays} dias (provável desinstalação ou Chrome sem uso).`);
+    else if (installLastSeen) statusReasons.push(`Extensão instalada, último sinal automático: ${fmtBR(installLastSeen)} (não é uso).`);
+    if (lastOpenAt && (!lastActionAt || ms(lastOpenAt) > ms(lastActionAt))) statusReasons.push(`Última abertura de módulo: ${fmtBR(lastOpenAt)}.`);
 
     const activeDays = days.length || (activityDays !== null ? 1 : 0);
     const activeDays30 = days30.length || (legacyOnly && activityDays !== null && activityDays <= 30 ? 1 : 0);
@@ -493,6 +613,24 @@ async function buildReport(request: Request) {
       cancelCode,
       cancelLabel,
       cancelComment,
+      cancelScheduled,
+      cancelScheduledAt,
+      accessUntil,
+      stripeStatus: stripeSub?.status || null,
+      subscriptionSource: stripeSub?.startedAt ? "stripe" : subscribedAt ? "cadastro" : null,
+      lastActionAt,
+      lastOpenAt,
+      lastPersonAt,
+      usageSignal,
+      extension: {
+        state: extensionState,
+        installs: bucket.installs.length,
+        lastSeen: installLastSeen,
+        silentDays: extensionSilentDays,
+        uninstalledAt,
+        version: [...bucket.installs].sort((a, b) => ms(b.last_seen) - ms(a.last_seen))[0]?.extension_version || null,
+      },
+      actions30Real: actionEvents.filter((e) => ms(e.created_at) >= cutoff30).length,
       quotaHits: quotaEvents.length,
       quotaHits30: quotaEvents.filter((e) => ms(e.created_at) >= cutoff30).length,
       lastQuotaAt: maxDate(...quotaEvents.map((e) => e.created_at)),
@@ -511,7 +649,7 @@ async function buildReport(request: Request) {
       lastActivityAt,
       lastResource: latestResourceEvent
         ? moduleLabel(str(latestResourceEvent.module || latestResourceEvent.event_name || "outro"))
-        : installLastSeen ? "Extensão — última sincronização" : lastLoginAt ? "Login no TubeX" : null,
+        : lastLoginAt ? "Login no TubeX" : null,
       loginCount,
       returned: sessions.length > 1,
       returnCount: Math.max(0, sessions.length - 1),
@@ -556,6 +694,8 @@ async function buildReport(request: Request) {
       productEventWindowDays: 180,
       productEventsTruncated: eventResult.truncated,
       installations: installations.length,
+      stripeSubscriptions: stripeSubs.length,
+      uninstallTracking: uninstallRows.length > 0,
       generatedAt: new Date(now).toISOString(),
       note: "Contas antigas são recuperadas de users/Auth e históricos de cobrança. Uso por módulo só pode ser detalhado a partir da implantação de tubex_events.",
     },
