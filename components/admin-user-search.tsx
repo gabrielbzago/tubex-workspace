@@ -1,5 +1,6 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Activity, Bot, CalendarClock, Puzzle, CircleSlash, Globe, Loader2, MousePointerClick, PlugZap, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { authedFetch } from "@/lib/tubex-session";
 import "./tubex-user-search.css";
@@ -87,6 +88,8 @@ export default function AdminUserSearch() {
   const [error, setError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
   // Busca enquanto digita (com pausa curta para não disparar a cada letra).
@@ -119,7 +122,12 @@ export default function AdminUserSearch() {
       const tag = (e.target as HTMLElement)?.tagName;
       if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) { e.preventDefault(); inputRef.current?.focus(); }
     };
-    const onClick = (e: MouseEvent) => { if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false); };
+    // A lista fica num portal no <body>: o clique nela não conta como "fora".
+    const onClick = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (boxRef.current?.contains(t) || listRef.current?.contains(t)) return;
+      setOpen(false);
+    };
     window.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onClick);
     return () => { window.removeEventListener("keydown", onKey); document.removeEventListener("mousedown", onClick); };
@@ -161,6 +169,22 @@ export default function AdminUserSearch() {
   };
 
   const showEmpty = open && !searching && query.trim().length >= 2 && !hits.length && !error;
+  const listVisible = open && (hits.length > 0 || showEmpty);
+
+  // Posição fixa logo abaixo da barra (acompanha rolagem e redimensionamento).
+  useLayoutEffect(() => {
+    if (!listVisible) return;
+    const place = () => {
+      const r = boxRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const top = r.bottom + 8;
+      setPos({ left: r.left, top, width: r.width, maxHeight: Math.max(180, Math.min(440, window.innerHeight - top - 16)) });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
+  }, [listVisible]);
 
   return <section className="tx-us" aria-label="Buscar pessoa">
     <div className="tx-us-box" ref={boxRef}>
@@ -171,9 +195,11 @@ export default function AdminUserSearch() {
           role="combobox" aria-expanded={open} aria-controls="tx-us-list"/>
         {searching ? <Loader2 size={16} className="tx-us-spin"/> : query ? <button type="button" className="tx-us-clear" onClick={() => { setQuery(""); setHits([]); inputRef.current?.focus(); }} aria-label="Limpar"><X size={15}/></button> : <kbd className="tx-us-kbd">/</kbd>}
       </label>
-      {open && (hits.length > 0 || showEmpty) && <ul id="tx-us-list" className="tx-us-list" role="listbox">
+      {listVisible && pos && typeof document !== "undefined" && createPortal(<ul ref={listRef} id="tx-us-list" className="tx-us-list" role="listbox"
+        style={{ left: pos.left, top: pos.top, width: pos.width, maxHeight: pos.maxHeight }}>
         {hits.map((hit, i) => <li key={`${hit.key}-${i}`} role="option" aria-selected={i === active}>
-          <button type="button" className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(hit)}>
+          <button type="button" className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)}
+            onMouseDown={(e) => e.preventDefault()} onClick={() => pick(hit)}>
             <Avatar name={hit.name} src={hit.avatar}/>
             <span className="tx-us-hit-main">
               <span className="tx-us-hit-name">{hit.name}</span>
@@ -190,7 +216,7 @@ export default function AdminUserSearch() {
           </button>
         </li>)}
         {showEmpty && <li className="tx-us-empty">Ninguém encontrado com “{query.trim()}”.</li>}
-      </ul>}
+      </ul>, document.body)}
     </div>
     {error && !selected && <p className="tx-us-error">{error}</p>}
 
