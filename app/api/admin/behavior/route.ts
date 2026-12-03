@@ -186,6 +186,18 @@ async function fetchAuthUsers() {
 const PASSIVE_EVENTS = new Set(["module_opened", "module_closed", "extension_started", "extension_updated", "youtube_opened", "summary_viewed",
   "welcome_opened", "welcome_skipped", "welcome_completed", "creator_workspace_opened", "chat_opened", "ai_chat_opened", "upgrade_prompt_viewed", "pricing_viewed"]);
 const EXTENSION_SILENT_DAYS = 7;
+// Início da telemetria (tubex_events). Antes disso o uso não foi registrado.
+const TELEMETRY_START = Date.parse("2026-11-14T00:00:00-03:00");
+const NEW_SUBSCRIBER_DAYS = 7;
+const GENERIC_NAMES = new Set(["sem nome", "cliente", "usuario", "user", "teste", "test", "admin"]);
+/** Nome completo normalizado (sem acento, minúsculo). Só nomes com 2+ palavras servem para ligar contas. */
+function nameKey(value: any) {
+  const raw = str(value);
+  if (!raw || raw.includes("@")) return "";
+  const key = raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+  if (GENERIC_NAMES.has(key) || key.split(" ").filter((w) => w.length >= 2).length < 2) return "";
+  return key;
+}
 
 function normalizePlan(value: any) {
   const plan = str(value || "free").toLowerCase();
@@ -515,7 +527,7 @@ async function buildReport(request: Request) {
     const activityReference = lastActivityAt;
     const activityDays = daysAgo(activityReference, now);
     const hoursSinceActivity = activityReference ? Math.max(0, Math.floor((now - ms(activityReference)) / 3_600_000)) : null;
-    let status: "active" | "at_risk" | "inactive" | "canceled";
+    let status: "new" | "active" | "at_risk" | "inactive" | "canceled";
     const statusReasons: string[] = [];
     if (isOwner) {
       status = "active";
@@ -542,7 +554,22 @@ async function buildReport(request: Request) {
       status = "inactive";
       statusReasons.push("Sem eventos de uso ou acesso recente identificável.");
     }
-    if (legacyOnly) statusReasons.push("Conta anterior à implantação da telemetria: ações e módulos usados antes do início do Analytics não podem ser reconstruídos.");
+    // Assinou há poucos dias e ainda não usou: é "Novo", não "Inativo".
+    const subscribedMs = ms(subscribedAt);
+    const daysSinceSubscribe = subscribedMs ? Math.floor((now - subscribedMs) / DAY) : null;
+    if (currentSubscriber && !isOwner && daysSinceSubscribe !== null && daysSinceSubscribe <= NEW_SUBSCRIBER_DAYS &&
+        (status === "inactive" || status === "at_risk") && !(lastActivityAt && ms(lastActivityAt) >= subscribedMs - 3_600_000)) {
+      status = "new";
+      statusReasons.length = 0;
+      statusReasons.push(`Assinou ${daysSinceSubscribe === 0 ? "hoje" : `há ${daysSinceSubscribe} dia(s)`} e ainda não usou o TubeX.`);
+    }
+    // Aviso de telemetria só para quem já existia antes do Analytics (14/11/2026).
+    const firstKnown = ms(minDate(row.created_at, auth?.created_at, subscribedAt));
+    if (legacyOnly && firstKnown && firstKnown < TELEMETRY_START) statusReasons.push("Conta anterior à implantação da telemetria (14/11/2026): uso anterior a essa data não foi registrado.");
+    // Sem login no site e sem extensão com este e-mail: a atividade pode estar em outro e-mail.
+    if (!auth?.last_sign_in_at && !bucket.installs.length && !lastAiAt) {
+      statusReasons.push(auth ? "Tem conta no site, mas nunca entrou com ela." : "Nunca entrou no site nem na extensão com este e-mail (o e-mail do pagamento). Se usa outro e-mail Google, o uso aparece em outra conta.");
+    }
     if (cancelScheduled) statusReasons.unshift(`Cancelamento agendado${accessUntil ? `: acesso até ${fmtBR(accessUntil)}` : ""}.`);
     if (lastActionAt) statusReasons.push(`Última ação real: ${fmtBR(lastActionAt)}.`);
     if (lastLoginAt) statusReasons.push(`Último login: ${fmtBR(lastLoginAt)}.`);
@@ -671,8 +698,61 @@ async function buildReport(request: Request) {
       sessions: sessions.slice(0, 30),
       paymentJourney: paymentEvents,
       _hasResourceEvents: resourceEvents.length > 0,
+      _nameKey: nameKey(
+        row.name || row.full_name || auth?.user_metadata?.full_name || auth?.user_metadata?.name ||
+        bucket.installs.find((x) => x.name)?.name || bucket.sales.find((x) => x.customer_name)?.customer_name ||
+        bucket.referrals.find((x) => x.referred_name)?.referred_name,
+      ),
+      emails: [...bucket.emails].map((e) => ({ email: e, via: e === email ? "principal" : "mesma conta" })),
+      probableLinks: [] as any[],
     };
     accounts.push(account);
+  }
+
+  // Vínculo provável pelo nome completo (ex.: pagou com um e-mail e usa com outro).
+  // Não mescla as contas: só usa a atividade da outra conta quando ela é mais recente e
+  // mostra de onde veio. Nomes comuns demais (mais de 3 contas iguais) não são ligados.
+  const byName = new Map<string, any[]>();
+  for (const account of accounts as any[]) {
+    if (!account._nameKey) continue;
+    byName.set(account._nameKey, [...(byName.get(account._nameKey) || []), account]);
+  }
+  const usedRecently = (a: any) => (a.lastActivityAt && now - ms(a.lastActivityAt) <= 30 * DAY) || a.extension?.state === "active";
+  for (const group of byName.values()) {
+    if (group.length < 2 || group.length > 3) continue;
+    for (const account of group) {
+      const others = group.filter((x: any) => x !== account);
+      account.probableLinks = others.map((o: any) => ({
+        email: o.email, name: o.name, plan: o.plan, currentSubscriber: o.currentSubscriber,
+        lastActivityAt: o.lastActivityAt, lastActionAt: o.lastActionAt, actions30: o.actions30,
+        extension: o.extension?.state || "none", used: Boolean(usedRecently(o)), via: "mesmo nome (provável)",
+      }));
+      account.emails = account.emails.map((e: any) => ({ ...e, used: Boolean(usedRecently(account)) }));
+      // A conta vinculada tem uso mais recente: é ela que mostra se a pessoa está usando.
+      const best = [...others].sort((a: any, b: any) => ms(b.lastActivityAt) - ms(a.lastActivityAt))[0];
+      if (!account.isOwner && best?.lastActivityAt && ms(best.lastActivityAt) > (ms(account.lastActivityAt) || 0)) {
+        const hours = Math.max(0, Math.floor((now - ms(best.lastActivityAt)) / 3_600_000));
+        account.activityVia = best.email;
+        account.lastActivityAt = best.lastActivityAt;
+        account.hoursSinceActivity = hours;
+        account.daysSinceActivity = Math.floor(hours / 24);
+        account.lastResource = best.lastResource ? `${best.lastResource} (via ${best.email})` : `via ${best.email}`;
+        if (account.actions30 === 0) { account.actions30 = best.actions30; account.activeDays30 = best.activeDays30; account.totalActions = best.totalActions; }
+        if (best.usageSignal && (!account.usageSignal || account.usageSignal === "none")) account.usageSignal = best.usageSignal;
+        if (account.extension?.state === "none" && best.extension?.state !== "none") account.extension = best.extension;
+        if (account.status !== "canceled" && account.status !== "new") {
+          account.status = hours <= 24 * 7 ? "active" : hours <= 24 * 30 ? "at_risk" : "inactive";
+        } else if (account.status === "new" && hours <= 24 * 7) account.status = "active";
+        account.statusReasons = [
+          `Uso provável pela conta ${best.email} (mesmo nome completo): última atividade ${fmtBR(best.lastActivityAt)}.`,
+          ...account.statusReasons.filter((r: string) => !/^Nunca entrou|^Assinou .* ainda não usou|^Sem eventos de uso/.test(r)),
+        ];
+      }
+    }
+  }
+  for (const account of accounts as any[]) {
+    if (!account.emails[0]?.hasOwnProperty("used")) account.emails = account.emails.map((e: any) => ({ ...e, used: Boolean(usedRecently(account)) }));
+    delete account._nameKey;
   }
 
   const selectedAccounts = accounts.filter((account: any) =>

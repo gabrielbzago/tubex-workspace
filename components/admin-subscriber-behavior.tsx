@@ -7,11 +7,14 @@ type ModuleUsage = { key: string; name: string; count: number; lastUsedAt: strin
 type UsageSession = { id: string; startedAt: string; lastActivityAt: string; actions: number; modules: { name: string; count: number }[] };
 type UsageEvent = { at: string; eventName: string; label: string; module: string; surface: string; sessionId: string | null };
 type PaymentEvent = { eventName: string; label: string; at: string; plan: string | null; source: string | null };
-type Status = "active" | "at_risk" | "inactive" | "canceled";
+type Status = "new" | "active" | "at_risk" | "inactive" | "canceled";
 type Tier = "hot" | "warm" | "cold";
 type Account = {
   id: string; name: string; email: string; plan: string; billingStatus: string; status: Status; statusReasons: string[];
   isSubscriber: boolean; isOwner?: boolean; currentSubscriber: boolean; formerSubscriber: boolean; linkedEmails: number;
+  emails?: { email: string; via: string; used?: boolean }[];
+  probableLinks?: { email: string; name: string; plan: string; currentSubscriber: boolean; lastActivityAt: string | null; lastActionAt: string | null; actions30: number; extension: string; used: boolean; via: string }[];
+  activityVia?: string | null;
   cancelScheduled?: boolean; cancelScheduledAt?: string | null; accessUntil?: string | null; stripeStatus?: string | null;
   lastActionAt?: string | null; lastOpenAt?: string | null; usageSignal?: "action" | "open" | "login" | "sync_only" | "none"; actions30Real?: number;
   extension?: { state: "none" | "active" | "silent" | "uninstalled"; installs: number; lastSeen: string | null; silentDays: number | null; uninstalledAt: string | null; version: string | null };
@@ -42,6 +45,8 @@ const DAY = 86400000;
 
 // Cada status com o significado e os parâmetros exatos que o calculam (mesmas regras da API).
 const STATUS: Record<Status, { label: string; color: string; Icon: any; meaning: string; rule: string; tone: string }> = {
+  new: { label: "Novo", color: "#38BDF8", Icon: Sparkles, tone: "bg-sky-500/10 text-sky-600 dark:text-sky-400",
+    meaning: "Assinou há poucos dias e ainda não usou. Vale um e-mail de boas-vindas.", rule: "Assinatura válida há até 7 dias, sem uso, login ou IA depois de assinar." },
   active: { label: "Ativo", color: "#22C55E", Icon: CheckCircle2, tone: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
     meaning: "Usa o TubeX com frequência. É a base saudável.", rule: "Teve evento de uso nos últimos 7 dias. Para assinantes, sem pagamento pendente." },
   at_risk: { label: "Em risco", color: "#F5B82E", Icon: AlertTriangle, tone: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
@@ -157,6 +162,19 @@ function SignalTags({ row }: { row: Account }) {
     {ext && row.extension!.state !== "none" && tag(row.extension!.state === "uninstalled" && row.extension!.uninstalledAt ? `Desinstalou ${fmtDay(row.extension!.uninstalledAt)}` : row.extension!.state === "silent" ? `Extensão sem sinal há ${row.extension!.silentDays}d` : ext[0], ext[1])}
   </div>;
 }
+/** E-mails da conta e contas prováveis (mesmo nome completo), com "em uso" / "sem uso". */
+function EmailList({ row, full = false }: { row: Account; full?: boolean }) {
+  const own = row.emails?.length ? row.emails : [{ email: row.email, via: "principal", used: undefined }];
+  const links = row.probableLinks || [];
+  const use = (used?: boolean) => used === undefined ? null : <span className={`ml-1 rounded-full px-1.5 py-px text-[9px] font-black uppercase ${used ? "bg-emerald-500/15 text-emerald-500" : "bg-[var(--tx-surface-2)] text-[var(--tx-muted)]"}`}>{used ? "em uso" : "sem uso"}</span>;
+  return <div className={`mt-1 space-y-0.5 text-[var(--tx-muted)] ${full ? "text-xs" : ""}`}>
+    {own.map((e) => <div key={e.email} className="break-all">{e.email}{(own.length > 1 || links.length) ? use(e.used) : null}{full && e.via !== "principal" ? <span className="ml-1 text-[10px]">({e.via})</span> : null}</div>)}
+    {links.map((l) => <div key={l.email} className="break-all" title={`Mesmo nome completo: ${l.name}. Vínculo provável, não confirmado.`}>
+      <span className="text-[var(--tx-accent)]">↔</span> {l.email}{use(l.used)}<span className="ml-1 text-[10px]">provável · {l.currentSubscriber ? l.plan.toUpperCase() : "free"}{full && l.lastActivityAt ? ` · último uso ${fmt(l.lastActivityAt)}` : ""}</span>
+    </div>)}
+  </div>;
+}
+
 function TierPill({ tier, score }: { tier: Tier | null; score: number }) {
   if (!tier) return <span className="text-[var(--tx-muted)]">—</span>;
   const t = TIER[tier];
@@ -220,10 +238,10 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
     const canceled30 = accounts.filter((row) => row.canceledAt && now - Date.parse(row.canceledAt) <= 30 * DAY).length;
     const checkoutAbandon = accounts.filter((row) => !row.currentSubscriber && row.checkoutStarts > 0).length;
     const subsWithQuotaBefore = accounts.filter((row) => row.isSubscriber && row.subscribeDrivers.quotaHitsBefore > 0).length;
-    return { active: by("active"), at_risk: by("at_risk"), inactive: by("inactive"), canceled: by("canceled"), current, planCounts, reasonSlices, quota30, quotaEver, tiers, newSubs30, canceled30, checkoutAbandon, subsWithQuotaBefore };
+    return { new: by("new"), active: by("active"), at_risk: by("at_risk"), inactive: by("inactive"), canceled: by("canceled"), current, planCounts, reasonSlices, quota30, quotaEver, tiers, newSubs30, canceled30, checkoutAbandon, subsWithQuotaBefore };
   }, [accounts, now]);
 
-  const statusSlices: Slice[] = (isFree ? (["active", "at_risk", "inactive", "canceled"] as Status[]) : (["active", "at_risk", "inactive", "canceled"] as Status[]))
+  const statusSlices: Slice[] = (isFree ? (["active", "at_risk", "inactive", "canceled"] as Status[]) : (["new", "active", "at_risk", "inactive", "canceled"] as Status[]))
     .map((key) => ({ key, label: key === "canceled" && isFree ? "Ex-assinante" : STATUS[key].label, value: stats[key], color: STATUS[key].color, Icon: STATUS[key].Icon }));
   const tierSlices: Slice[] = (["hot", "warm", "cold"] as Tier[]).map((key) => ({ key: `tier:${key}`, label: TIER[key].label, value: stats.tiers[key], color: TIER[key].color, Icon: TIER[key].Icon }));
   const planSlices: Slice[] = [...stats.planCounts.entries()].sort((a, b) => b[1] - a[1]).map(([plan, value], index) => ({ key: `plan:${plan}`, label: plan, value, color: CATEGORICAL[index % CATEGORICAL.length] }));
@@ -243,7 +261,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
       else if (filter.startsWith("reason:")) ok = row.status === "canceled" && ((row.cancelLabel || "Motivo não informado") === filter.slice(7) || (filter.slice(7) === "Outros" && !stats.reasonSlices.slice(0, 5).some(([label]) => label === (row.cancelLabel || "Motivo não informado"))));
       else if (filter === "quota") ok = row.quotaHits30 > 0;
       else if (filter !== "all") ok = row.status === filter;
-      const text = `${row.name} ${row.email} ${row.plan}`.toLowerCase();
+      const text = `${row.name} ${row.email} ${(row.emails || []).map((e) => e.email).join(" ")} ${(row.probableLinks || []).map((e) => e.email).join(" ")} ${row.plan}`.toLowerCase();
       return ok && (!query || text.includes(query.toLowerCase()));
     });
     return isFree ? list.sort((a, b) => b.propensity - a.propensity || (a.daysSinceActivity ?? 9999) - (b.daysSinceActivity ?? 9999)) : list;
@@ -386,7 +404,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
         {visible.length ? <div className="overflow-auto rounded-xl border border-[var(--tx-border)]"><table className="w-full min-w-[1080px] text-left text-xs">
           <thead className="bg-[var(--tx-surface-2)] text-[var(--tx-muted)]"><tr>{[isFree ? "Usuário" : "Assinante", "Status e motivo", isFree ? "Temperatura" : "Plano", "Limite (30d)", "Último uso", "Uso em 30 dias", isFree ? "Intenção" : "Assinatura"].map((label) => <th key={label} className="px-3 py-3 font-bold">{label}</th>)}</tr></thead>
           <tbody>{visible.map((row) => <tr key={row.id} onClick={() => setSelectedId(selectedId === row.id ? null : row.id)} className={`cursor-pointer border-t border-[var(--tx-border)] align-top hover:bg-[var(--tx-surface-2)] ${selectedId === row.id ? "bg-[var(--tx-surface-2)]" : ""}`}>
-            <td className="px-3 py-3"><div className="font-bold">{row.name}</div><div className="mt-1 text-[var(--tx-muted)]">{row.email}{row.linkedEmails > 1 ? ` · ${row.linkedEmails} e-mails ligados` : ""}</div></td>
+            <td className="px-3 py-3"><div className="font-bold">{row.name}</div><EmailList row={row}/></td>
             <td className="px-3 py-3"><StatusPill status={row.status}/><SignalTags row={row}/><div className="mt-1.5 max-w-[220px] text-[10px] leading-4 text-[var(--tx-muted)]">{row.statusReasons.join(" · ")}</div></td>
             <td className="px-3 py-3">{isFree ? <TierPill tier={row.propensityTier} score={row.propensity}/> : <><b>{row.isOwner ? "OWNER" : row.plan.toUpperCase()}</b><div className="mt-1 text-[10px] text-[var(--tx-muted)]">{row.isOwner ? "Conta administrativa" : row.billingStatus}</div></>}</td>
             <td className="px-3 py-3 tabular-nums">{row.quotaHits30 ? <b>{n(row.quotaHits30)}x</b> : <span className="text-[var(--tx-muted)]">—</span>}{row.quotaHits > row.quotaHits30 ? <div className="mt-1 text-[10px] text-[var(--tx-muted)]">{n(row.quotaHits)}x no total</div> : null}</td>
@@ -400,7 +418,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
 
     {selected && <section id="admin-subscriber-detail" className="tx-surface scroll-mt-5 rounded-2xl p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div><p className="tx-kicker">DETALHE DA CONTA</p><h2 className="mt-2 text-xl font-black">{selected.name}</h2><p className="text-sm text-[var(--tx-muted)]">{selected.email} · {selected.plan.toUpperCase()} · cobrança {selected.billingStatus}</p></div>
+        <div><p className="tx-kicker">DETALHE DA CONTA</p><h2 className="mt-2 text-xl font-black">{selected.name}</h2><p className="text-sm text-[var(--tx-muted)]">{selected.email} · {selected.plan.toUpperCase()} · cobrança {selected.billingStatus}</p><EmailList row={selected} full/></div>
         <div className="flex flex-wrap gap-2 text-xs"><StatusPill status={selected.status}/><span className="rounded-full bg-[var(--tx-surface-2)] px-3 py-1"><Users className="mr-1 inline" size={13}/>{n(selected.loginCount)} logins</span><span className="rounded-full bg-[var(--tx-surface-2)] px-3 py-1"><Activity className="mr-1 inline" size={13}/>{n(selected.activeDays)} dias ativos</span><button onClick={() => setSelectedId(null)} className="rounded-full border border-[var(--tx-border)] px-3 py-1">Fechar</button></div>
       </div>
       <div className="mt-4 grid gap-3 md:grid-cols-2">

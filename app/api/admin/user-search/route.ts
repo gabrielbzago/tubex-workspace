@@ -169,6 +169,16 @@ async function search(qRaw: string) {
   return json({ results });
 }
 
+const GENERIC_NAMES = new Set(["sem nome", "cliente", "usuario", "user", "teste", "test", "admin"]);
+/** Nome completo normalizado (sem acento, minúsculo). Só nomes com 2+ palavras servem para ligar contas. */
+function nameKey(value: any) {
+  const raw = str(value);
+  if (!raw || raw.includes("@")) return "";
+  const key = fold(raw).replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+  if (GENERIC_NAMES.has(key) || key.split(" ").filter((w) => w.length >= 2).length < 2) return "";
+  return key;
+}
+
 function moduleLabel(value: string) {
   const labels: Record<string, string> = {
     seo_explorer: "SEO Explorer", seo_search: "SEO de Pesquisa", youtube_analytics: "Analytics do YouTube",
@@ -301,6 +311,47 @@ async function detail(emailRaw: string, idRaw: string) {
   const installMap = new Map<string, any>();
   for (const i of installs) { installMap.set(str(i.install_id), i); if (i.email) emails.add(lower(i.email)); if (isUuid(str(i.user_id))) ids.add(str(i.user_id)); }
   for (const u of auth) if (u.email && emails.has(u.email)) ids.add(u.id);
+  const ownEmails = new Set(emails);
+  const ownIds = new Set(ids);
+
+  // Contas prováveis pelo NOME COMPLETO (ex.: pagou com yahoo e usa com Gmail). Só liga quando o
+  // nome tem 2+ palavras e aparece em no máximo 2 outras contas; mostra como "provável".
+  const linkVia = new Map<string, string>();
+  const personName = str(userRows.find((r) => r.name || r.full_name)?.name || userRows.find((r) => r.full_name)?.full_name ||
+    auth.find((u) => ids.has(u.id) && u.name)?.name || [...installMap.values()].find((i) => i.name)?.name);
+  const key = nameKey(personName);
+  if (key) {
+    const words = key.split(" ");
+    const like = `%${words[0]}%${words[words.length - 1]}%`;
+    const [nameUsers, nameInstalls] = await Promise.all([
+      safeRows(supabaseAdmin.from("users").select("id,email,name").ilike("name", like).limit(30)),
+      safeRows(supabaseAdmin.from("tubex_installations").select("install_id,email,name,picture,user_id,extension_version,first_seen,last_seen").ilike("name", like).limit(30)),
+    ]);
+    const found = new Map<string, { ids: Set<string>; installs: any[] }>();
+    const addFound = (email: any, id: any, install?: any) => {
+      const e = lower(email);
+      if (!e || ownEmails.has(e)) return;
+      const f = found.get(e) || { ids: new Set<string>(), installs: [] };
+      if (isUuid(str(id))) f.ids.add(str(id));
+      if (install) f.installs.push(install);
+      found.set(e, f);
+    };
+    for (const u of auth) if (u.name && nameKey(u.name) === key && !ownIds.has(u.id)) addFound(u.email, u.id);
+    for (const r of nameUsers) if (nameKey(r.name) === key && !ownIds.has(str(r.id))) addFound(r.email, r.id);
+    for (const i of nameInstalls) if (nameKey(i.name) === key && !installMap.has(str(i.install_id))) addFound(i.email, i.user_id, i);
+    if (found.size >= 1 && found.size <= 2) {
+      for (const [e, f] of found) {
+        emails.add(e);
+        linkVia.set(e, "mesmo nome (provável)");
+        for (const id of f.ids) ids.add(id);
+        for (const u of auth) if (u.email === e) ids.add(u.id);
+        for (const i of f.installs) installMap.set(str(i.install_id), i);
+      }
+      const extra = await safeRows(supabaseAdmin.from("tubex_installations").select("install_id,email,name,picture,user_id,extension_version,first_seen,last_seen")
+        .or([...found.keys()].map((e) => `email.ilike."${e.replace(/["\\%_,()]/g, "")}"`).join(",")));
+      for (const i of extra) installMap.set(str(i.install_id), i);
+    }
+  }
   // Em produção tubex_events.install_id é uuid: um valor "web-<id>" derruba a consulta inteira.
   // Eventos do site já chegam pela consulta por user_id.
   const installIds = [...installMap.keys()].filter(isUuid);
@@ -312,10 +363,10 @@ async function detail(emailRaw: string, idRaw: string) {
     idList().length ? safeRows(supabaseAdmin.from("tubex_ai_credit_usage").select("*").in("user_id", idList()).limit(200)) : Promise.resolve([]),
     safeRows(supabaseAdmin.from("cancellation_requests").select("id,user_id,account_email,reason,feedback,status,created_at,completed_at,period_end")
       .or([
-        idList().length ? `user_id.in.(${idList().join(",")})` : "",
-        emailList().length ? `account_email.in.(${emailList().map((e) => `"${e.replace(/["\\]/g, "")}"`).join(",")})` : "",
+        ownIds.size ? `user_id.in.(${[...ownIds].slice(0, 20).join(",")})` : "",
+        ownEmails.size ? `account_email.in.(${[...ownEmails].slice(0, 20).map((e) => `"${e.replace(/["\\]/g, "")}"`).join(",")})` : "",
       ].filter(Boolean).join(",")).order("created_at", { ascending: false }).limit(50)),
-    emailList().length ? safeRows(supabaseAdmin.from("affiliate_sales").select("plan,status,last_payment_date,created_at").in("customer_email", emailList()).limit(50)) : Promise.resolve([]),
+    ownEmails.size ? safeRows(supabaseAdmin.from("affiliate_sales").select("plan,status,last_payment_date,created_at").in("customer_email", [...ownEmails].slice(0, 20)).limit(50)) : Promise.resolve([]),
   ]);
 
   const seen = new Set<string>();
@@ -327,7 +378,12 @@ async function detail(emailRaw: string, idRaw: string) {
   }).sort((a, b) => ms(b.created_at) - ms(a.created_at));
 
   const now = Date.now();
-  const authRows = auth.filter((u) => ids.has(u.id));
+  const authRows = auth.filter((u) => ownIds.has(u.id) || (u.email && ownEmails.has(u.email)));
+  // De qual e-mail veio cada evento (para mostrar "em uso" / "sem uso" por e-mail).
+  const emailById = new Map<string, string>();
+  for (const u of auth) if (ids.has(u.id) && u.email) emailById.set(u.id, u.email);
+  for (const r of userRows) if (r.email) emailById.set(str(r.id), lower(r.email));
+  const emailOf = (e: any) => emailById.get(str(e.user_id)) || lower(installMap.get(str(e.install_id))?.email) || null;
   const primaryAuth = authRows.find((u) => u.email === startEmail) || authRows[0] || null;
   const primaryEmail = startEmail || primaryAuth?.email || [...emails][0] || "";
   const cls = classify(primaryEmail, userRows, sales.length > 0);
@@ -397,7 +453,7 @@ async function detail(emailRaw: string, idRaw: string) {
     profile: {
       name: str(mainRow.name || mainRow.full_name || primaryAuth?.name || firstInstall?.name || primaryEmail.split("@")[0] || "Sem nome"),
       email: primaryEmail,
-      emails: [...emails],
+      emails: [...ownEmails],
       avatar: primaryAuth?.avatar || firstInstall?.picture || null,
       ids: [...ids],
       kind: cls.kind,
@@ -414,6 +470,25 @@ async function detail(emailRaw: string, idRaw: string) {
     },
     last: { activityAt: lastActivityAt, actionAt: lastActionAt, openAt: lastOpenAt, useAt: lastUseAt, loginAt: lastLoginAt, extensionAt: lastExtensionAt, aiAt: lastAiAt },
     usageSignal,
+    // Cada e-mail ligado à pessoa: da mesma conta ou provável pelo nome, e se está em uso.
+    accounts: [...emails].map((e) => {
+      const evs = events.filter((x) => emailOf(x) === e);
+      const acts = evs.filter((x) => !NON_USAGE.has(lower(x.event_name)) && !PASSIVE.has(lower(x.event_name)));
+      const login = maxDate(...auth.filter((u) => u.email === e).map((u) => u.last_sign_in_at));
+      const inst = [...installMap.values()].filter((i) => lower(i.email) === e);
+      const extSeen = maxDate(...inst.map((i) => i.last_seen));
+      const lastAt = maxDate(evs.filter((x) => !NON_USAGE.has(lower(x.event_name)))[0]?.created_at, login);
+      return {
+        email: e,
+        via: linkVia.get(e) || (e === primaryEmail ? "principal" : "mesma conta"),
+        lastActivityAt: lastAt,
+        lastActionAt: maxDate(acts[0]?.created_at),
+        actions30: acts.filter(in30).length,
+        loginAt: login,
+        extension: inst.length ? (extSeen && now - ms(extSeen) <= 7 * DAY ? "active" : "silent") : "none",
+        used: Boolean((lastAt && now - ms(lastAt) <= 30 * DAY) || (extSeen && now - ms(extSeen) <= 7 * DAY)),
+      };
+    }).sort((a, b) => (a.via === "principal" ? -1 : b.via === "principal" ? 1 : 0) || ms(b.lastActivityAt) - ms(a.lastActivityAt)),
     extensionStatus: { state: extensionState, lastSeen: lastExtensionAt, silentDays, uninstalledAt },
     summary: {
       events: events.length,
@@ -450,6 +525,7 @@ async function detail(emailRaw: string, idRaw: string) {
       surface: surface(e),
       detail: str(e.properties?.feature || e.properties?.action || e.properties?.plan || e.properties?.error_code) || null,
       kind: NON_USAGE.has(lower(e.event_name)) ? "system" : PASSIVE.has(lower(e.event_name)) ? "open" : "action",
+      email: emailOf(e),
     })),
     ai: aiLog.slice(0, 30).map((r: any) => ({ at: r.created_at, kind: r.kind || "chat", ok: Boolean(r.ok), code: r.code || null, credits: Number(r.credits) || 0 })),
     billing: {

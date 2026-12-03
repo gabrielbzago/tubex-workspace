@@ -9,7 +9,8 @@ type Kind = "owner" | "subscriber" | "former" | "free";
 type Hit = { key: string; email: string | null; id: string | null; name: string; avatar: string | null; kind: Kind; plan: string; site: boolean; extension: boolean; lastSeen: string | null; createdAt: string | null };
 type Signal = "action" | "open" | "login" | "sync_only" | "none";
 type ExtState = "none" | "active" | "silent" | "uninstalled";
-type TimelineItem = { at: string; event: string; label: string; module: string | null; surface: "site" | "extension" | "unknown"; detail: string | null; kind: "action" | "open" | "system" };
+type TimelineItem = { at: string; event: string; label: string; module: string | null; surface: "site" | "extension" | "unknown"; detail: string | null; kind: "action" | "open" | "system"; email?: string | null };
+type LinkedAccount = { email: string; via: string; lastActivityAt: string | null; lastActionAt: string | null; actions30: number; loginAt: string | null; extension: "none" | "active" | "silent"; used: boolean };
 type Detail = {
   profile: {
     name: string; email: string; emails: string[]; avatar: string | null; ids: string[]; kind: Kind; plan: string; billingStatus: string | null;
@@ -18,6 +19,7 @@ type Detail = {
   };
   last: { activityAt: string | null; actionAt: string | null; openAt: string | null; loginAt: string | null; extensionAt: string | null; aiAt: string | null };
   usageSignal: Signal;
+  accounts?: LinkedAccount[];
   extensionStatus: { state: ExtState; lastSeen: string | null; silentDays: number | null; uninstalledAt: string | null };
   summary: { events: number; actions: number; actions30: number; realActions30: number; actions7: number; activeDays30: number; sessions30: number; firstEventAt: string | null; site: number; extension: number; quotaHits: number; lastQuotaAt: string | null; upgradeClicks: number; checkouts: number; aiRequests: number; aiOk: number; aiFailed: number; aiCreditsMonth: number; truncated: boolean; eventsError?: string | null };
   daily: { day: string; count: number }[];
@@ -288,6 +290,18 @@ function DetailBody({ d }: { d: Detail }) {
       <div><span><Sparkles size={13}/> Intenção</span><b>{n(d.summary.quotaHits)}</b><small>limites · {n(d.summary.upgradeClicks)} cliques assinar · {n(d.summary.checkouts)} checkouts</small></div>
     </div>
 
+    {(d.accounts?.length || 0) > 1 && <div className="tx-us-card">
+      <h4><Globe size={14}/> E-mails desta pessoa</h4>
+      <ul className="tx-us-accounts">
+        {d.accounts!.map((a) => <li key={a.email}>
+          <span className={`tx-us-use ${a.used ? "is-on" : ""}`}>{a.used ? "em uso" : "sem uso"}</span>
+          <span className="tx-us-acc-main"><b>{a.email}</b><small>{a.via === "principal" ? "e-mail principal" : a.via === "mesma conta" ? "mesma conta" : "provável · mesmo nome completo"}</small></span>
+          <span className="tx-us-acc-side">{a.lastActivityAt ? `último uso ${ago(a.lastActivityAt)}` : "nunca usou"}{a.actions30 ? ` · ${n(a.actions30)} ações (30d)` : ""}{a.extension === "active" ? " · extensão ligada" : a.extension === "silent" ? " · extensão sem sinal" : ""}</span>
+        </li>)}
+      </ul>
+      {d.accounts!.some((a) => a.via !== "principal" && a.via !== "mesma conta") && <p className="tx-us-note">Vínculo pelo nome completo é provável, não confirmado: confira se é a mesma pessoa. A atividade abaixo soma todos os e-mails.</p>}
+    </div>}
+
     <div className="tx-us-cards">
       <div className="tx-us-card">
         <h4><CalendarClock size={14}/> Assinatura</h4>
@@ -359,7 +373,7 @@ function DetailBody({ d }: { d: Detail }) {
             {list.map((t, i) => <li key={`${t.at}-${i}`} className={`k-${t.kind}`}>
               <time>{fmtTime(t.at)}</time>
               <span className="tx-us-tl-dot"/>
-              <span className="tx-us-tl-text"><b>{t.label}</b>{t.module ? <> · {t.module}</> : null}{t.detail ? <em> · {t.detail}</em> : null}</span>
+              <span className="tx-us-tl-text"><b>{t.label}</b>{t.module ? <> · {t.module}</> : null}{t.detail ? <em> · {t.detail}</em> : null}{(d.accounts?.length || 0) > 1 && t.email ? <em className="tx-us-tl-email"> · {t.email}</em> : null}</span>
               <span className={`tx-us-src s-${t.surface}`}>{t.surface === "site" ? "Site" : t.surface === "extension" ? "Extensão" : "—"}</span>
             </li>)}
           </ul>
