@@ -26,16 +26,19 @@ async function syncPrincipalLink(session:any){
     const token=session?.access_token;const email=String(session?.user?.email||"").toLowerCase();const uid=String(session?.user?.id||"");
     if(!token||!uid||linkingDone.has(uid))return;linkingDone.add(uid);
     const auth={Authorization:`Bearer ${token}`};
-    if(!/@pages\.plusgoogle\.com$/i.test(email)){
-      const res=await fetch("/api/account/principal-link",{headers:auth,cache:"no-store"});
+    // Canal de marca: e-mail técnico @pages.plusgoogle.com ou conta sem e-mail.
+    const isBrand=!email.includes("@")||/@pages\.plusgoogle\.com$/i.test(email);
+    if(!isBrand){
+      const res=await fetch("/api/account/principal-link",{headers:auth,cache:"no-store",credentials:"include"});
       const data=await res.json().catch(()=>null);
-      if(data?.ticket){try{localStorage.setItem(PRINCIPAL_KEY,data.ticket)}catch{}}
+      if(data?.ticket){try{localStorage.setItem(PRINCIPAL_KEY,data.ticket)}catch{};console.info("[TubeX] conta principal:",email)}else console.info("[TubeX] conta principal sem passe:",res.status,data)
       return;
     }
+    // O passe também vai em cookie (o servidor lê); o localStorage é só reserva.
     let ticket="";try{ticket=localStorage.getItem(PRINCIPAL_KEY)||""}catch{}
-    if(!ticket)return;
-    const res=await fetch("/api/account/principal-link",{method:"POST",headers:{...auth,"Content-Type":"application/json"},body:JSON.stringify({ticket}),cache:"no-store"});
+    const res=await fetch("/api/account/principal-link",{method:"POST",headers:{...auth,"Content-Type":"application/json"},body:JSON.stringify({ticket}),cache:"no-store",credentials:"include"});
     const data=await res.json().catch(()=>null);
+    console.info("[TubeX] canal de marca:",data?.linked?`plano herdado de ${data.email}`:`não vinculado (${data?.reason==="no_ticket"?"entre uma vez com o e-mail principal neste navegador":data?.reason||res.status})`);
     if(data?.reason==="invalid"||data?.reason==="expired"){try{localStorage.removeItem(PRINCIPAL_KEY)}catch{}}
     if(data?.linked&&data?.changed){
       const once="tubex-principal-reloaded:"+uid;let done=false;try{done=sessionStorage.getItem(once)==="1";sessionStorage.setItem(once,"1")}catch{}

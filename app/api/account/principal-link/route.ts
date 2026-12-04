@@ -24,9 +24,12 @@ export const dynamic = "force-dynamic";
 const TICKET_TTL_MS = 90 * 24 * 60 * 60_000;
 const MAX_LINKED = 5;
 const PREFIX = "tubex-principal:";
+const COOKIE = "tubex_principal";
 
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
-const isBrandEmail = (email: string) => /@pages\.plusgoogle\.com$/i.test(email);
+// Canal de marca: e-mail técnico @pages.plusgoogle.com ou conta sem e-mail (o Google
+// pode não mandar e-mail para conta de marca).
+const isBrandEmail = (email: string) => !email.includes("@") || /@pages\.plusgoogle\.com$/i.test(email);
 
 function secret() {
   return String(process.env.TUBEX_LINK_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || "");
@@ -46,7 +49,23 @@ export async function GET(request: Request) {
   // Só a conta principal (e-mail normal) emite passe.
   if (!secret() || !email || isBrandEmail(email)) return json({ ticket: null });
   const payload = Buffer.from(JSON.stringify({ u: user.id, e: email, x: Date.now() + TICKET_TTL_MS })).toString("base64url");
-  return json({ ticket: `${payload}.${sign(payload)}`, email });
+  const ticket = `${payload}.${sign(payload)}`;
+  const res = json({ ticket, email });
+  // Cookie também (HttpOnly), válido em tubexai.com.br e www.tubexai.com.br: o
+  // localStorage é separado por endereço e some quando o login volta pelo outro.
+  const host = String(request.headers.get("host") || "").toLowerCase().split(":")[0];
+  const domain = host.endsWith("tubexai.com.br") ? "; Domain=.tubexai.com.br" : "";
+  res.headers.append("Set-Cookie", `${COOKIE}=${ticket}; Path=/; Max-Age=${Math.floor(TICKET_TTL_MS / 1000)}; HttpOnly; Secure; SameSite=Lax${domain}`);
+  return res;
+}
+
+function cookieTicket(request: Request) {
+  const raw = String(request.headers.get("cookie") || "");
+  for (const part of raw.split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === COOKIE) return v.join("=");
+  }
+  return "";
 }
 
 export async function POST(request: Request) {
@@ -57,7 +76,11 @@ export async function POST(request: Request) {
   if (!isBrandEmail(own)) return json({ linked: false, reason: "not_brand" });
 
   const body = await request.json().catch(() => ({}));
-  const [payload, signature] = String(body?.ticket || "").split(".");
+  // Tenta o passe do cookie e o do navegador (localStorage); vale o primeiro válido.
+  const candidates = [cookieTicket(request), String(body?.ticket || "")].filter(Boolean);
+  const ticketStr = candidates.find(t => { const [p, sg] = t.split("."); return p && sg && safeEqual(sign(p), sg); }) || "";
+  if (!candidates.length) return json({ linked: false, reason: "no_ticket" });
+  const [payload, signature] = ticketStr.split(".");
   if (!payload || !signature || !safeEqual(sign(payload), signature)) return json({ linked: false, reason: "invalid" }, 400);
   let data: any = null;
   try { data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")); } catch {}
