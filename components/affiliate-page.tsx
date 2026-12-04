@@ -139,16 +139,24 @@ export default function AffiliatePage({ userData }: { userData: any }) {
   async function save() {
     if (!userData?.id) return;
     setMessage("");
-    const { error } = await supabase
-      .from("users")
-      .update({
-        cpf: state.cpf || null,
-        pix_type: state.pix_type || null,
-        pix_key: state.pix_key || null,
-      })
-      .eq("id", userData.id);
-
-    setMessage(error ? t.loadError : t.saved);
+    // [rls users 2026-12-04] Grava pelo servidor (/api/affiliate/pix), não mais direto na tabela users.
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) throw new Error("Sessão expirada.");
+      const response = await fetch("/api/affiliate/pix", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ cpf: state.cpf || "", pix_type: state.pix_type || "cpf", pix_key: state.pix_key || "" }),
+        cache: "no-store",
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (response.status === 400 && payload?.error) { setMessage(payload.error); return; }
+      setMessage(response.ok ? t.saved : t.loadError);
+    } catch (error) {
+      console.error("Affiliate PIX save error:", error);
+      setMessage(t.loadError);
+    }
   }
 
   return (
