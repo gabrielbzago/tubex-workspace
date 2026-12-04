@@ -24,6 +24,11 @@ export async function getAuthenticatedPlan(user: Parameters<typeof resolveFeatur
   return resolveFeaturePlan(user);
 }
 
+function serverKeyHeader(): Record<string, string> {
+  const key = String(process.env.TUBEX_SERVER_KEY || "").trim();
+  return key ? { "x-tubex-server-key": key } : {};
+}
+
 export async function callTubeXBackend(path: "/youtube" | "/youtube-channel" | "/trends" | "/ai", body: Record<string, unknown>) {
   // Mesma chave e endpoint usados pelo background.js da extensão TubeX.
   // A extensão já distribui esta chave no cliente; aqui ela permanece somente
@@ -35,7 +40,10 @@ export async function callTubeXBackend(path: "/youtube" | "/youtube-channel" | "
   try {
     const response = await fetch(`${baseUrl}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-api-key": apiKey, "x-client": "tubex-extension-v1" },
+      // [auth 2026-12-04] x-tubex-server-key: segredo só do servidor (Vercel do site e do
+      // backend). Com TUBEX_REQUIRE_AUTH=1 no backend, é o que autoriza o site (o plano
+      // mandado no corpo já foi conferido aqui pelo login Supabase).
+      headers: { "Content-Type": "application/json", "x-api-key": apiKey, "x-client": "tubex-extension-v1", ...serverKeyHeader() },
       body: JSON.stringify(body),
       cache: "no-store",
       signal: controller.signal,

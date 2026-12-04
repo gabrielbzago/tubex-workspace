@@ -101,7 +101,9 @@ async function lookupInPlanoSB(email: string): Promise<PlanLookup | null> {
   try {
     const response = await fetch(PLANO_SB_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-api-key": PLANO_SB_KEY },
+      // [auth 2026-12-04] Chave de servidor (TUBEX_SERVER_KEY): o backend confia nesta
+      // consulta servidor→servidor mesmo com TUBEX_REQUIRE_AUTH=1.
+      headers: { "Content-Type": "application/json", "x-api-key": PLANO_SB_KEY, ...(process.env.TUBEX_SERVER_KEY ? { "x-tubex-server-key": String(process.env.TUBEX_SERVER_KEY).trim() } : {}) },
       body: JSON.stringify({ email }),
       cache: "no-store",
       signal: AbortSignal.timeout(6000),
