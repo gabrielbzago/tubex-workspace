@@ -46,7 +46,10 @@ async function buildReport(request: Request) {
     fetchEventsSince(since, "id,user_id,install_id,session_id,event_name,module,properties,created_at", undefined, 50_000),
     fetchTable("tubex_installations", "install_id,email,name,picture,user_id,last_seen", "last_seen"),
     fetchTable("users", "id,email,name,plan"),
-    supabaseAdmin.from("tubex_ai_credit_usage").select("user_id,used,updated_at").eq("month_key", monthKey).gt("used", 0).limit(1000),
+    // Ciclo mensal por conta (v20): chave "c<data de início>"; antes era o mês do calendário.
+    supabaseAdmin.from("tubex_ai_credit_usage").select("user_id,used,updated_at,month_key")
+      .or(`month_key.eq.${monthKey},month_key.like.c%`).gte("updated_at", new Date(Date.now() - 35 * 86400000).toISOString())
+      .gt("used", 0).order("updated_at", { ascending: true }).limit(1000),
     listAuthUsers().catch(() => []),
     // Registro direto de cada pedido à IA (sucesso/falha). Sem a migração, vem vazio.
     fetchAllPages((from, to) => supabaseAdmin.from("tubex_ai_chat_log")

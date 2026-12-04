@@ -20,11 +20,26 @@ type Message = { role: "user" | "assistant"; content: string; image?: string; ki
 type ChatSession = { id: string; title: string; updatedAt: number; messages: Message[] };
 type Mode = "fast" | "deep";
 type ChannelVideo = { id: string; title: string; thumbnail: string; publishedAt: string; views: number; likes: number; comments: number; tags?: string[]; description?: string };
-type AIQuota = { plan: string; planLabel: string; used: number; limit: number; remaining?: number; planRemaining?: number; packBalance?: number; cost?: number };
+type QuotaBucket = { used: number; limit: number; remaining: number; resetsAt: string };
+type AIQuota = {
+  plan: string; planLabel: string; used: number; limit: number; remaining?: number; planRemaining?: number; packBalance?: number; cost?: number;
+  /** v20: "daily" = energia do dia + saldo do mês; ausente/"monthly" = modelo antigo. */
+  model?: "daily" | "monthly"; daily?: QuotaBucket; monthly?: QuotaBucket; fairUseBlocked?: boolean;
+};
 type CreditPack = { id: string; name: string; credits: number; amountCents: number; highlight?: string };
-type UpgradeOffer = { plan: string; label: string; credits: number } | null;
+type UpgradeOffer = { plan: string; label: string; credits: number; perDay?: number } | null;
 
 function fmt(n: number) { return Number(n || 0).toLocaleString("pt-BR"); }
+function fmtDay(iso?: string) {
+  if (!iso) return "";
+  return new Date(iso).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit" });
+}
+/** "em 5h" / "em 40 min" até a energia do dia renovar. */
+function untilReset(iso?: string) {
+  if (!iso) return "";
+  const minutes = Math.max(1, Math.round((new Date(iso).getTime() - Date.now()) / 60000));
+  return minutes >= 60 ? `em ${Math.round(minutes / 60)}h` : `em ${minutes} min`;
+}
 
 function ThumbnailReferencePreview({ file, onRemove, disabled }: { file: CompressedImage; onRemove: () => void; disabled: boolean }) {
   return <span className="tx-ai-ref-thumb relative h-16 w-20 overflow-hidden rounded-lg border border-[var(--tx-border)] bg-black/20">
@@ -35,9 +50,14 @@ function ThumbnailReferencePreview({ file, onRemove, disabled }: { file: Compres
 
 /** Custo de cada ação, mostrado na loja para o assinante entender o consumo. */
 const CREDIT_COST_TABLE: [string, string][] = [
-  ["Pergunta rápida", "1"], ["Análise profunda", "3"], ["Títulos", "3"], ["Descrição", "1"], ["Roteiro", "5"], ["Thumbnail", "100"],
+  ["Pergunta rápida", "1"], ["Análise profunda", "3"], ["Títulos", "3"], ["Descrição", "1"], ["Roteiro", "5"],
+  ["Imagem anexada (saldo do mês)", "+12"], ["Thumbnail (saldo do mês)", "100"],
 ];
-const PLAN_ALLOWANCES: [string, number][] = [["Free", 150], ["Start", 600], ["Pro", 2000], ["Expert", 6000]];
+/** [plano, créditos por dia no chat, saldo do mês para thumbnails e imagens] */
+const PLAN_ALLOWANCES: [string, number, string][] = [
+  ["Free", 5, "100 de boas-vindas"], ["Start", 25, "300"], ["Pro", 60, "1.000"], ["Expert", 110, "2.500"],
+];
+const LEGACY_PLAN_ALLOWANCES: [string, number][] = [["Free", 150], ["Start", 600], ["Pro", 2000], ["Expert", 6000]];
 
 /** Loja de créditos: pacotes avulsos + upgrade de plano. Usada inline (créditos esgotados) e no modal. */
 function CreditStore({ quota, packs, upgrade, buying, onBuy, error, compact = false }: {
@@ -48,9 +68,29 @@ function CreditStore({ quota, packs, upgrade, buying, onBuy, error, compact = fa
   const [selected, setSelected] = useState(() => packs.find(p => p.highlight === "Mais escolhido")?.id || packs[0]?.id || "");
   const chosen = packs.find(p => p.id === selected) || packs[0];
   const usedPct = quota && quota.limit ? Math.min(100, Math.round((quota.used / quota.limit) * 100)) : 0;
+  const isDaily = quota?.model === "daily" && !!quota.daily && !!quota.monthly;
+  const pct = (bucket?: QuotaBucket) => bucket && bucket.limit ? Math.max(0, Math.min(100, Math.round((bucket.remaining / bucket.limit) * 100))) : 0;
   return (
     <div className={`tx-credit-store ${compact ? "is-compact" : ""}`}>
-      {quota && (
+      {quota && isDaily && (
+        <div className="tx-credit-balance is-daily">
+          <div>
+            <small>{isOwner ? "Admin" : quota.planLabel} · hoje no chat</small>
+            <b>{fmt(quota.daily!.remaining)}<span> de {fmt(quota.daily!.limit)}</span></b>
+            <i className="tx-credit-meter" aria-hidden><span style={{ width: `${pct(quota.daily)}%` }}/></i>
+            <em>renova à meia-noite · {untilReset(quota.daily!.resetsAt)}</em>
+          </div>
+          <div>
+            <small>Saldo do mês</small>
+            <b>{fmt(quota.monthly!.remaining)}<span> de {fmt(quota.monthly!.limit)}</span></b>
+            <i className="tx-credit-meter is-month" aria-hidden><span style={{ width: `${pct(quota.monthly)}%` }}/></i>
+            <em>thumbnails e imagens · renova {fmtDay(quota.monthly!.resetsAt)}</em>
+          </div>
+          <div><small>Créditos extras</small><b>{fmt(quota.packBalance || 0)}</b><em>não expiram · usados por último</em></div>
+          {quota.fairUseBlocked && <p className="tx-credit-fair" role="status">Você chegou ao limite de uso justo do plano neste ciclo. A franquia volta em {fmtDay(quota.monthly!.resetsAt)}; créditos extras continuam funcionando.</p>}
+        </div>
+      )}
+      {quota && !isDaily && (
         <div className="tx-credit-balance">
           <div>
             <small>{isOwner ? "Conta admin (owner)" : `Plano ${quota.planLabel}`} · mês</small>
@@ -87,7 +127,7 @@ function CreditStore({ quota, packs, upgrade, buying, onBuy, error, compact = fa
       {upgrade && (
         <a href="/plans" className="tx-credit-upgrade">
           <span className="tx-credit-pack-icon is-gold"><Crown size={16}/></span>
-          <span className="min-w-0 flex-1"><b>Melhor custo: plano {upgrade.label}</b><small>{fmt(upgrade.credits)} créditos todo mês, mais todos os recursos do TubeX</small></span>
+          <span className="min-w-0 flex-1"><b>Melhor custo: plano {upgrade.label}</b><small>{isDaily && upgrade.perDay ? `${fmt(upgrade.perDay)} créditos por dia no chat + ${fmt(upgrade.credits)} no mês, mais todos os recursos do TubeX` : `${fmt(upgrade.credits)} créditos todo mês, mais todos os recursos do TubeX`}</small></span>
           <ArrowUp size={14} className="rotate-45"/>
         </a>
       )}
@@ -96,9 +136,11 @@ function CreditStore({ quota, packs, upgrade, buying, onBuy, error, compact = fa
           <summary>Como os créditos funcionam</summary>
           <div className="tx-credit-howto-grid">
             <div><p>Custo por ação</p><ul>{CREDIT_COST_TABLE.map(([label, cost]) => <li key={label}><span>{label}</span><b>{cost}</b></li>)}</ul></div>
-            <div><p>Créditos por plano (mês)</p><ul>{PLAN_ALLOWANCES.map(([label, credits]) => <li key={label} className={quota?.planLabel === label ? "is-current" : ""}><span>{label}</span><b>{fmt(credits)}</b></li>)}</ul></div>
+            {isDaily
+              ? <div><p>Créditos por plano (dia · mês)</p><ul>{PLAN_ALLOWANCES.map(([label, perDay, month]) => <li key={label} className={quota?.planLabel === label ? "is-current" : ""}><span>{label}</span><b>{perDay}/dia · {month}</b></li>)}</ul></div>
+              : <div><p>Créditos por plano (mês)</p><ul>{LEGACY_PLAN_ALLOWANCES.map(([label, credits]) => <li key={label} className={quota?.planLabel === label ? "is-current" : ""}><span>{label}</span><b>{fmt(credits)}</b></li>)}</ul></div>}
           </div>
-          <small>Se a IA falhar ou você cancelar antes da resposta começar, os créditos voltam automaticamente.</small>
+          <small>{isDaily ? "O chat usa primeiro os créditos de hoje (renovam à meia-noite e não acumulam), depois o saldo do mês e por último os extras. Thumbnails e imagens usam o saldo do mês. " : ""}Se a IA falhar ou você cancelar antes da resposta começar, os créditos voltam automaticamente.</small>
         </details>
       )}
       <p className="tx-credit-note"><ShieldCheck size={13}/> Pagamento único pela Stripe (cartão ou Pix). Sem assinatura nova. Os créditos entram assim que o pagamento é confirmado.</p>
@@ -883,6 +925,14 @@ export default function TubeXAIChat() {
   const lastAssistantIndex = messages.length - 1 >= 0 && messages[messages.length - 1].role === "assistant" ? messages.length - 1 : -1;
   const canRetry = !busy && !!error && messages[messages.length - 1]?.role === "user";
   const remaining = quota ? quota.remaining ?? Math.max(0, quota.limit - quota.used) : null;
+  const dailyMode = quota?.model === "daily" && !!quota.daily;
+  // Pílula do topo: no modelo diário mostra o que sobra hoje; zerado o dia, mostra o resto (mês + extras).
+  const pillValue = dailyMode ? (quota!.daily!.remaining > 0 ? quota!.daily!.remaining : remaining || 0) : remaining || 0;
+  const pillUnit = dailyMode ? (quota!.daily!.remaining > 0 ? "hoje" : "no saldo") : "créditos";
+  const pillLow = dailyMode ? quota!.daily!.remaining <= Math.max(2, Math.round(quota!.daily!.limit * 0.2)) : remaining !== null && remaining < 20;
+  const pillTitle = !quota ? "" : dailyMode
+    ? `Plano ${quota.planLabel}: ${quota.daily!.remaining} de ${quota.daily!.limit} créditos de hoje (renovam à meia-noite) · ${quota.monthly?.remaining ?? 0} no saldo do mês${quota.packBalance ? ` · ${quota.packBalance} extras` : ""}. Clique para ver ou comprar mais.`
+    : `Plano ${quota.planLabel}: ${quota.used} de ${quota.limit} créditos do mês usados${quota.packBalance ? ` · ${quota.packBalance} créditos de pacotes` : ""}. Clique para comprar mais.`;
   const filteredChannelVideos = useMemo(() => {
     const normalize = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR");
     const query = normalize(videoQuery.trim());
@@ -930,7 +980,7 @@ export default function TubeXAIChat() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {quota && <button type="button" onClick={() => { setStoreError(""); setStoreOpen(true); }} title={`Plano ${quota.planLabel}: ${quota.used} de ${quota.limit} créditos do mês usados${quota.packBalance ? ` · ${quota.packBalance} créditos de pacotes` : ""}. Clique para comprar mais.`} className={`tx-ai-quota tx-ai-quota-btn ${remaining !== null && remaining < 20 ? "is-low" : ""}`}><Coins size={12}/>{quota.planLabel} · {fmt(remaining || 0)}<span className="tx-ai-hide-mobile">créditos</span><Plus size={12} className="tx-ai-quota-plus"/></button>}
+            {quota && <button type="button" onClick={() => { setStoreError(""); setStoreOpen(true); }} title={pillTitle} aria-label={pillTitle} className={`tx-ai-quota tx-ai-quota-btn ${pillLow ? "is-low" : ""}`}><Coins size={12}/>{quota.planLabel} · {fmt(pillValue)}<span className="tx-ai-hide-mobile">{pillUnit}</span><Plus size={12} className="tx-ai-quota-plus"/></button>}
             <button onClick={newChat} className="tx-ai-icon-btn tx-ai-only-mobile" title="Nova conversa" aria-label="Nova conversa"><Plus size={16}/></button>
             <button onClick={() => setShowContext(v => !v)} className="tx-ai-icon-btn tx-ai-hide-mobile" title="Painel do canal" aria-pressed={showContext}>{showContext ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</button>
           </div>
@@ -978,7 +1028,7 @@ export default function TubeXAIChat() {
             {imageBusy && <div className="tx-ai-message-row assistant"><span className="tx-ai-avatar is-thinking"><ImagePlus size={14}/></span><div className="tx-ai-image-pending"><div className="tx-ai-image-shimmer"><WandSparkles size={22}/></div><small>Criando sua thumbnail · {imageElapsed}s <span>· costuma levar de 20 a 60s</span></small></div></div>}
             {error && <div className="tx-ai-error"><span>{error}</span><div className="flex items-center gap-2">{canRetry && <button onClick={retry} className="tx-ai-retry"><RefreshCw size={13}/> Tentar novamente</button>}<button onClick={() => { setError(""); setUpgradeRequired(false); }} aria-label="Fechar aviso"><X size={14}/></button></div></div>}
             {creditNotice && <div className={`tx-credit-notice ${creditNotice === "success" ? "is-success" : ""}`}><span>{creditNotice === "success" ? <><Check size={14}/> Pagamento recebido! Seus créditos entram em instantes{quota?.packBalance ? `. Saldo de pacotes: ${fmt(quota.packBalance)}` : ""}.</> : "Compra cancelada. Nenhum valor foi cobrado."}</span><button onClick={() => setCreditNotice("")} aria-label="Fechar aviso"><X size={14}/></button></div>}
-            {upgradeRequired && <div className="tx-credit-out"><div className="tx-credit-out-head"><span className="tx-credit-pack-icon is-gold"><Sparkles size={16}/></span><div><b>Seus créditos acabaram</b><p>Escolha um pacote avulso para continuar agora ou faça upgrade do plano.</p></div></div><CreditStore quota={quota} packs={packs} upgrade={upgrade} buying={buying} onBuy={buyPack} error={storeError} compact/></div>}
+            {upgradeRequired && <div className="tx-credit-out"><div className="tx-credit-out-head"><span className="tx-credit-pack-icon is-gold"><Sparkles size={16}/></span><div><b>{quota?.model === "daily" ? (quota.fairUseBlocked ? "Limite de uso justo do plano" : "Seus créditos de hoje acabaram") : "Seus créditos acabaram"}</b><p>{quota?.model === "daily" && quota.daily && !quota.fairUseBlocked ? `Eles renovam à meia-noite (${untilReset(quota.daily.resetsAt)}). Para continuar agora, escolha um pacote avulso ou faça upgrade do plano.` : "Escolha um pacote avulso para continuar agora ou faça upgrade do plano."}</p></div></div><CreditStore quota={quota} packs={packs} upgrade={upgrade} buying={buying} onBuy={buyPack} error={storeError} compact/></div>}
             </div>
           </div>
 

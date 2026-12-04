@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
 import { resolveAccountPlan } from "@/lib/tubex-plan";
-import { AI_CREDIT_LIMITS, AI_CREDIT_COSTS, buildQuota, reserveCredits, releaseCredits, type CreditReservation } from "@/lib/tubex-ai-credits";
+import { AI_CREDIT_COSTS, aiPlanKey, creditsExhaustedMessage, estimateThumbnailCostUsd, recordAISpend, reserveCredits, releaseCredits, type CreditReservation } from "@/lib/tubex-ai-credits";
 import { AI_UPGRADE_PATH } from "@/lib/tubex-ai-packs";
 import { logAIChat } from "@/lib/tubex-ai-log";
 
@@ -38,15 +38,15 @@ export async function POST(request: Request) {
     }
 
     const resolved = await resolveAccountPlan(user);
-    const plan = resolved.plan in AI_CREDIT_LIMITS ? resolved.plan : "free";
-    const limit = AI_CREDIT_LIMITS[plan];
+    const plan = aiPlanKey(resolved.plan);
     const cost = AI_CREDIT_COSTS.thumbnail;
-    const attempt = await reserveCredits(user.id, cost, limit);
+    // Thumbnail usa o saldo do mês (e depois pacotes), nunca a energia diária do chat.
+    const attempt = await reserveCredits(user.id, plan, cost, "creative", { action: "thumbnail" });
     if (!attempt.allowed) {
-      const quota = buildQuota(plan, attempt.used, attempt.packBalance, { cost });
-      await logAIChat(user, { kind: "thumbnail", ok: false, code: "AI_CREDITS_EXHAUSTED", action: "thumbnail", durationMs: Date.now() - startedAt });
+      const quota = attempt.quota;
+      await logAIChat(user, { kind: "thumbnail", ok: false, code: attempt.planBlocked ? "AI_FAIR_USE_LIMIT" : "AI_CREDITS_EXHAUSTED", action: "thumbnail", durationMs: Date.now() - startedAt });
       return NextResponse.json({
-        error: `Seus créditos são insuficientes para gerar uma thumbnail. A geração custa ${cost} créditos e você tem ${quota.remaining} disponíveis. Compre um pacote de créditos ou faça upgrade para continuar.`,
+        error: creditsExhaustedMessage(quota, cost, "creative", "A thumbnail"),
         upgradeRequired: true,
         code: "AI_CREDITS_EXHAUSTED",
         quota,
@@ -82,15 +82,17 @@ export async function POST(request: Request) {
         : response.status === 429
           ? "O gerador de imagens está ocupado agora. Tente de novo em alguns segundos; seus créditos foram devolvidos."
           : "Não foi possível gerar a thumbnail agora. Seus créditos foram devolvidos; tente novamente.";
-      return NextResponse.json({ error: friendly }, { status: response.status === 429 ? 503 : 502 });
+      return NextResponse.json({ error: friendly, quota: attempt.quotaIfReleased }, { status: response.status === 429 ? 503 : 502 });
     }
     const b64 = data?.data?.[0]?.b64_json;
     if (!b64) throw new Error("O serviço não retornou a imagem.");
     reserved = false;
-    await logAIChat(user, { kind: "thumbnail", ok: true, action: "thumbnail", model: "gpt-image", credits: cost, durationMs: Date.now() - startedAt });
+    const costUsd = estimateThumbnailCostUsd(imageInputs.length);
+    await recordAISpend(user.id, reservation, costUsd);
+    await logAIChat(user, { kind: "thumbnail", ok: true, action: "thumbnail", model: "gpt-image", credits: cost, durationMs: Date.now() - startedAt, costUsd });
     return NextResponse.json({
       image: `data:image/jpeg;base64,${b64}`,
-      quota: buildQuota(plan, attempt.used, attempt.packBalance, { cost, action: "thumbnail" }),
+      quota: attempt.quota,
     });
   } catch (error: any) {
     if (reserved) { try { await releaseCredits(user.id, reservation); } catch {} }

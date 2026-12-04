@@ -137,3 +137,20 @@
 @keyframes txPhaseIn{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 .tx-ai-ref-thumb{animation:txCreditIn .3s cubic-bezier(.2,.8,.2,1)}
 @media (prefers-reduced-motion:reduce){.tx-ai-image-shimmer,.tx-ai-image-shimmer svg,.tx-ai-generated-inline,.tx-ai-thinking small{animation:none}}
+
+/* v20 (2026-12-04): energia do dia + saldo do mês + extras */
+.tx-credit-balance.is-daily{grid-template-columns:repeat(3,minmax(0,1fr))}
+.tx-credit-balance.is-daily>div{min-width:0;animation:txCreditIn .32s cubic-bezier(.2,.8,.2,1) both}
+.tx-credit-balance.is-daily>div:nth-child(2){animation-delay:.05s}
+.tx-credit-balance.is-daily>div:nth-child(3){animation-delay:.1s}
+.tx-credit-balance.is-daily>div:first-child{border-color:color-mix(in srgb,var(--tx-accent,#f2c94c) 38%,var(--tx-border));background:linear-gradient(160deg,color-mix(in srgb,var(--tx-accent,#f2c94c) 9%,var(--tx-surface-2)) 0%,var(--tx-surface-2) 70%)}
+.tx-credit-balance.is-daily em{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tx-credit-meter.is-month span{background:linear-gradient(90deg,#4f7cff,#8fb0ff)}
+.tx-credit-fair{grid-column:1/-1;margin:0;padding:9px 12px;border-radius:12px;font-size:12px;line-height:1.45;color:var(--tx-text);border:1px solid color-mix(in srgb,#f97316 45%,var(--tx-border));background:color-mix(in srgb,#f97316 9%,transparent)}
+@media (max-width:760px){
+  .tx-credit-balance.is-daily{grid-template-columns:1fr 1fr}
+  .tx-credit-balance.is-daily>div:nth-child(3){grid-column:1/-1;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+  .tx-credit-balance.is-daily>div:nth-child(3) b{margin-top:0;font-size:16px}
+  .tx-credit-balance.is-daily em{white-space:normal}
+}
+@media (prefers-reduced-motion:reduce){.tx-credit-balance.is-daily>div{animation:none}}
