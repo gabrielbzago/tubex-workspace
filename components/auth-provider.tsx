@@ -17,7 +17,7 @@ import { recordInitialDashboardOpen, recordWebLogin } from "@/lib/tubex-client-a
  * [fix canal de marca 2026-12-04] Canal de marca herda o plano do e-mail principal.
  * Conta principal: guarda um passe assinado pelo servidor neste navegador.
  * Canal de marca (...@pages.plusgoogle.com): manda o passe e o servidor vincula o
- * e-mail principal. Na primeira vez recarrega a página para o plano/owner aparecer.
+ * e-mail principal. O canal e a sessão continuam os do login; só o plano é herdado.
  */
 const PRINCIPAL_KEY="tubex-principal-ticket";
 const linkingDone=new Set<string>();
@@ -40,11 +40,11 @@ async function syncPrincipalLink(session:any){
     const data=await res.json().catch(()=>null);
     console.info("[TubeX] canal de marca:",data?.linked?`plano herdado de ${data.email}`:`não vinculado (${data?.reason==="no_ticket"?"entre uma vez com o e-mail principal neste navegador":data?.reason||res.status})`);
     if(data?.reason==="invalid"||data?.reason==="expired"){try{localStorage.removeItem(PRINCIPAL_KEY)}catch{}}
-    if(data?.linked&&data?.changed){
-      const once="tubex-principal-reloaded:"+uid;let done=false;try{done=sessionStorage.getItem(once)==="1";sessionStorage.setItem(once,"1")}catch{}
-      if(!done)window.location.reload();else window.dispatchEvent(new Event("tubex-plan-refresh"));
-    }
-  }catch{}
+    // Nunca recarregar a página aqui: no 1º login o token Google do canal escolhido
+    // ainda está sendo salvo, e recarregar fazia o site abrir o canal anterior.
+    // Só pede para o painel reler o plano.
+    if(data?.linked&&data?.changed)window.dispatchEvent(new Event("tubex-plan-refresh"));
+  }catch(error){console.warn("[TubeX] vínculo da conta principal falhou:",error)}
 }
 
 export default function AuthProvider(){
@@ -55,10 +55,10 @@ export default function AuthProvider(){
   const hadSession=useRef(false);
   useEffect(()=>{
     let mounted=true;
-    supabase.auth.getSession().then(({data})=>{if(mounted){setSession(data.session);if(data.session){hadSession.current=true;setLastUser(data.session.user)}setLoading(false);if(data.session){void rememberGoogleTokens(data.session);void syncPrincipalLink(data.session);if(sessionStorage.getItem("tubex-pending-google-login")==="1"){sessionStorage.removeItem("tubex-pending-google-login");void recordWebLogin(data.session)}void recordInitialDashboardOpen(data.session)}}});
+    supabase.auth.getSession().then(({data})=>{if(mounted){setSession(data.session);if(data.session){hadSession.current=true;setLastUser(data.session.user)}setLoading(false);if(data.session){void Promise.resolve(rememberGoogleTokens(data.session)).catch(()=>{}).then(()=>syncPrincipalLink(data.session));if(sessionStorage.getItem("tubex-pending-google-login")==="1"){sessionStorage.removeItem("tubex-pending-google-login");void recordWebLogin(data.session)}void recordInitialDashboardOpen(data.session)}}});
     const {data}=supabase.auth.onAuthStateChange((event,next)=>{
       if(!mounted)return;
-      if(next){hadSession.current=true;setSession(next);setLastUser(next.user);setRelogin(null);resetReloginRequest();void rememberGoogleTokens(next);void syncPrincipalLink(next);return}
+      if(next){hadSession.current=true;setSession(next);setLastUser(next.user);setRelogin(null);resetReloginRequest();void Promise.resolve(rememberGoogleTokens(next)).catch(()=>{}).then(()=>syncPrincipalLink(next));return}
       let intentional=false;try{intentional=sessionStorage.getItem("tubex-logging-out")==="1";sessionStorage.removeItem("tubex-logging-out")}catch{}
       setSession(null);
       // Caiu sozinho (refresh token inválido/revogado): mantém a tela e pede novo login.
