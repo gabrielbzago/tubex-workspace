@@ -13,6 +13,37 @@ import { recordInitialDashboardOpen, recordWebLogin } from "@/lib/tubex-client-a
  * Se a sessão cair sem a pessoa clicar em "Sair" (refresh token inválido), o dashboard (e o chat)
  * continua na tela e aparece só um aviso para entrar de novo, em vez de trocar tudo pelo login.
  */
+/**
+ * [fix canal de marca 2026-12-04] Canal de marca herda o plano do e-mail principal.
+ * Conta principal: guarda um passe assinado pelo servidor neste navegador.
+ * Canal de marca (...@pages.plusgoogle.com): manda o passe e o servidor vincula o
+ * e-mail principal. Na primeira vez recarrega a página para o plano/owner aparecer.
+ */
+const PRINCIPAL_KEY="tubex-principal-ticket";
+const linkingDone=new Set<string>();
+async function syncPrincipalLink(session:any){
+  try{
+    const token=session?.access_token;const email=String(session?.user?.email||"").toLowerCase();const uid=String(session?.user?.id||"");
+    if(!token||!uid||linkingDone.has(uid))return;linkingDone.add(uid);
+    const auth={Authorization:`Bearer ${token}`};
+    if(!/@pages\.plusgoogle\.com$/i.test(email)){
+      const res=await fetch("/api/account/principal-link",{headers:auth,cache:"no-store"});
+      const data=await res.json().catch(()=>null);
+      if(data?.ticket){try{localStorage.setItem(PRINCIPAL_KEY,data.ticket)}catch{}}
+      return;
+    }
+    let ticket="";try{ticket=localStorage.getItem(PRINCIPAL_KEY)||""}catch{}
+    if(!ticket)return;
+    const res=await fetch("/api/account/principal-link",{method:"POST",headers:{...auth,"Content-Type":"application/json"},body:JSON.stringify({ticket}),cache:"no-store"});
+    const data=await res.json().catch(()=>null);
+    if(data?.reason==="invalid"||data?.reason==="expired"){try{localStorage.removeItem(PRINCIPAL_KEY)}catch{}}
+    if(data?.linked&&data?.changed){
+      const once="tubex-principal-reloaded:"+uid;let done=false;try{done=sessionStorage.getItem(once)==="1";sessionStorage.setItem(once,"1")}catch{}
+      if(!done)window.location.reload();else window.dispatchEvent(new Event("tubex-plan-refresh"));
+    }
+  }catch{}
+}
+
 export default function AuthProvider(){
   const [session,setSession]=useState<any>(null);
   const [lastUser,setLastUser]=useState<any>(null);
@@ -21,10 +52,10 @@ export default function AuthProvider(){
   const hadSession=useRef(false);
   useEffect(()=>{
     let mounted=true;
-    supabase.auth.getSession().then(({data})=>{if(mounted){setSession(data.session);if(data.session){hadSession.current=true;setLastUser(data.session.user)}setLoading(false);if(data.session){void rememberGoogleTokens(data.session);if(sessionStorage.getItem("tubex-pending-google-login")==="1"){sessionStorage.removeItem("tubex-pending-google-login");void recordWebLogin(data.session)}void recordInitialDashboardOpen(data.session)}}});
+    supabase.auth.getSession().then(({data})=>{if(mounted){setSession(data.session);if(data.session){hadSession.current=true;setLastUser(data.session.user)}setLoading(false);if(data.session){void rememberGoogleTokens(data.session);void syncPrincipalLink(data.session);if(sessionStorage.getItem("tubex-pending-google-login")==="1"){sessionStorage.removeItem("tubex-pending-google-login");void recordWebLogin(data.session)}void recordInitialDashboardOpen(data.session)}}});
     const {data}=supabase.auth.onAuthStateChange((event,next)=>{
       if(!mounted)return;
-      if(next){hadSession.current=true;setSession(next);setLastUser(next.user);setRelogin(null);resetReloginRequest();void rememberGoogleTokens(next);return}
+      if(next){hadSession.current=true;setSession(next);setLastUser(next.user);setRelogin(null);resetReloginRequest();void rememberGoogleTokens(next);void syncPrincipalLink(next);return}
       let intentional=false;try{intentional=sessionStorage.getItem("tubex-logging-out")==="1";sessionStorage.removeItem("tubex-logging-out")}catch{}
       setSession(null);
       // Caiu sozinho (refresh token inválido/revogado): mantém a tela e pede novo login.

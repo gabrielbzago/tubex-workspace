@@ -67,6 +67,10 @@ async function isOwnerIdentity(user: any): Promise<boolean> {
     const email = identity?.identity_data?.email || identity?.email;
     if (email) emails.add(String(email).trim().toLowerCase());
   }
+  // [fix canal de marca 2026-12-04] E-mails vinculados pelo servidor (canal de marca ->
+  // e-mail principal, ou e-mail da compra confirmado por código) também contam.
+  const linked = user.app_metadata?.tubex_plan_emails;
+  if (Array.isArray(linked)) for (const email of linked) if (email) emails.add(String(email).trim().toLowerCase());
   if ([...emails].some(email => OWNER_EMAILS.has(email))) return true;
 
   try {
