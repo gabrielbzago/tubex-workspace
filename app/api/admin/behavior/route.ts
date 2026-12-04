@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { cachedOwnerReport } from "@/lib/tubex-route-cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { getAuthenticatedUser } from "@/lib/tubex-backend";
+import { isTubeXOwner } from "@/lib/tubex-owner";
 
 import { fetchAllPages } from "@/lib/tubex-paged";
 import Stripe from "stripe";
@@ -43,31 +45,13 @@ const minDate = (...values: any[]) => {
 const displayName = (row: any, auth: any) =>
   str(row?.name || row?.full_name || auth?.user_metadata?.full_name || auth?.user_metadata?.name || auth?.email?.split("@")[0] || row?.email || "Sem nome");
 
+// [owner 2026-12-04] Mesma trava das outras rotas de admin: usuário autenticado pelo servidor
+// (token Bearer validado no Supabase) + isTubeXOwner. Antes comparava só user.email / role / linha
+// de users, e recusava canal de marca (conta sem e-mail ou com e-mail técnico).
 async function getOwner(request: Request) {
-  const authorization = request.headers.get("authorization") || "";
-  const token = authorization.replace(/^Bearer\s+/i, "").trim();
-  if (!token) return null;
-  const { data, error } = await supabaseAdmin.auth.getUser(token);
-  const user = data?.user;
-  if (error || !user?.id || !user.email) return null;
-
-  const email = emailKey(user.email);
-  if (OWNER_EMAILS.includes(email)) return user;
-  const role = str(user.app_metadata?.role || user.app_metadata?.user_role).toLowerCase();
-  if (["owner", "admin", "administrator"].includes(role)) return user;
-
-  const { data: row, error: rowError } = await supabaseAdmin
-    .from("users").select("*").eq("id", user.id).maybeSingle();
-  if (rowError) console.warn("[admin behavior] owner lookup by id:", rowError.message);
-  const roles = [row?.plan, row?.role, row?.user_role, row?.account_role].map((v) => str(v).toLowerCase());
-  if (roles.some((v) => ["owner", "admin", "administrator"].includes(v)) || row?.is_owner === true || row?.is_admin === true) return user;
-
-  const { data: byEmail, error: emailError } = await supabaseAdmin
-    .from("users").select("*").ilike("email", email).maybeSingle();
-  if (emailError) console.warn("[admin behavior] owner lookup by email:", emailError.message);
-  const emailRoles = [byEmail?.plan, byEmail?.role, byEmail?.user_role, byEmail?.account_role].map((v) => str(v).toLowerCase());
-  if (emailRoles.some((v) => ["owner", "admin", "administrator"].includes(v)) || byEmail?.is_owner === true || byEmail?.is_admin === true) return user;
-  return null;
+  const user = await getAuthenticatedUser(request);
+  if (!user?.id) return null;
+  return (await isTubeXOwner(user)) ? user : null;
 }
 
 async function fetchAll(table: string, columns = "*", pageSize = 1000, maxRows = 50000, orderBy?: string) {

@@ -28,7 +28,38 @@ function rowIsOwner(row: any) {
 export async function isTubeXOwner(user: any): Promise<boolean> {
   if (!user?.id) return false;
   if (await isOwnerIdentity(user)) return true;
+  if (await ownerViaPrincipalLink(user)) return true;
   return ownsChannelOfOwner(user.id);
+}
+
+// Canal de marca: e-mail técnico @pages.plusgoogle.com ou conta sem e-mail.
+const isBrandEmail = (value: unknown) => {
+  const email = String(value || "").trim().toLowerCase();
+  return !email.includes("@") || /@pages\.plusgoogle\.com$/i.test(email);
+};
+
+/**
+ * [owner 2026-12-04] Canal de marca do owner: a conta Supabase do canal (e-mail técnico) só vira
+ * owner se o servidor vinculou a ela a conta principal (app/api/account/principal-link grava
+ * tubex_principal_user_id só com passe HMAC assinado por este servidor) E essa conta principal
+ * for owner pela identidade direta. tubex_plan_emails sozinho NÃO basta: ele também é gravado
+ * pelo "assinei com outro e-mail" (plan-link).
+ */
+async function ownerViaPrincipalLink(user: any): Promise<boolean> {
+  try {
+    if (!isBrandEmail(user?.email)) return false;
+    const principalId = String(user?.app_metadata?.tubex_principal_user_id || "").trim();
+    if (!principalId || principalId === String(user.id)) return false;
+    const { data, error } = await supabaseAdmin.auth.admin.getUserById(principalId);
+    const principal = data?.user;
+    if (error || !principal?.id || !principal.email || isBrandEmail(principal.email)) return false;
+    if (!(await isOwnerIdentity(principal))) return false;
+    const linked = user.app_metadata?.tubex_plan_emails;
+    const principalEmail = String(principal.email).trim().toLowerCase();
+    return Array.isArray(linked) && linked.some((e: unknown) => String(e || "").trim().toLowerCase() === principalEmail);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -54,7 +85,8 @@ async function ownsChannelOfOwner(userId: string): Promise<boolean> {
   return false;
 }
 
-async function isOwnerIdentity(user: any): Promise<boolean> {
+/** Owner pela identidade direta: ids/e-mails configurados, role do app_metadata ou linha owner em users. */
+export async function isOwnerIdentity(user: any): Promise<boolean> {
   if (!user?.id) return false;
   if (OWNER_USER_IDS.has(String(user.id))) return true;
 
@@ -67,10 +99,9 @@ async function isOwnerIdentity(user: any): Promise<boolean> {
     const email = identity?.identity_data?.email || identity?.email;
     if (email) emails.add(String(email).trim().toLowerCase());
   }
-  // [fix canal de marca 2026-12-04] E-mails vinculados pelo servidor (canal de marca ->
-  // e-mail principal, ou e-mail da compra confirmado por código) também contam.
-  const linked = user.app_metadata?.tubex_plan_emails;
-  if (Array.isArray(linked)) for (const email of linked) if (email) emails.add(String(email).trim().toLowerCase());
+  // [owner 2026-12-04] Só a identidade direta conta. tubex_plan_emails NÃO entra aqui: também é
+  // gravado pelo "assinei com outro e-mail" (plan-link). O canal de marca do owner passa por
+  // ownerViaPrincipalLink.
   if ([...emails].some(email => OWNER_EMAILS.has(email))) return true;
 
   try {

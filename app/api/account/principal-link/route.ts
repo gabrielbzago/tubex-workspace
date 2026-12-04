@@ -13,9 +13,9 @@ export const dynamic = "force-dynamic";
  *
  * Quem entra no site escolhendo um canal de marca no login Google vira outra conta no
  * Supabase, com um e-mail técnico (...@pages.plusgoogle.com) sem assinatura. Então:
- * - GET: a conta principal (e-mail normal) recebe um "passe" assinado (HMAC) que o
- *   navegador guarda. Ele prova que esta conta principal entrou neste navegador.
- * - POST: a conta de canal de marca manda o passe. O servidor confere e vincula o e-mail
+ * - GET: a conta principal (e-mail normal) recebe um "passe" assinado (HMAC), só em
+ *   cookie HttpOnly (nunca no corpo da resposta nem no localStorage). Ele prova que esta conta principal entrou neste navegador.
+ * - POST: a conta de canal de marca chega com o cookie do passe. O servidor confere e vincula o e-mail
  *   principal em app_metadata.tubex_plan_emails (o mesmo campo do "assinei com outro
  *   e-mail"). Daí o plano e o owner do e-mail principal valem para o canal de marca.
  * Só o servidor grava app_metadata, e o passe só vale se foi assinado por este servidor.
@@ -47,12 +47,13 @@ export async function GET(request: Request) {
   if (!user) return json({ error: "Sessão inválida." }, 401);
   const email = normalizeEmail(user.email);
   // Só a conta principal (e-mail normal) emite passe.
-  if (!secret() || !email || isBrandEmail(email)) return json({ ticket: null });
+  if (!secret() || !email || isBrandEmail(email)) return json({ ok: false });
   const payload = Buffer.from(JSON.stringify({ u: user.id, e: email, x: Date.now() + TICKET_TTL_MS })).toString("base64url");
   const ticket = `${payload}.${sign(payload)}`;
-  const res = json({ ticket, email });
-  // Cookie também (HttpOnly), válido em tubexai.com.br e www.tubexai.com.br: o
-  // localStorage é separado por endereço e some quando o login volta pelo outro.
+  // [owner 2026-12-04] O passe fica só no cookie HttpOnly: não vai no corpo, então o
+  // JavaScript da página (e qualquer script injetado) não consegue lê-lo.
+  const res = json({ ok: true, email });
+  // Cookie HttpOnly, válido em tubexai.com.br e www.tubexai.com.br.
   const host = String(request.headers.get("host") || "").toLowerCase().split(":")[0];
   const domain = host.endsWith("tubexai.com.br") ? "; Domain=.tubexai.com.br" : "";
   res.headers.append("Set-Cookie", `${COOKIE}=${ticket}; Path=/; Max-Age=${Math.floor(TICKET_TTL_MS / 1000)}; HttpOnly; Secure; SameSite=Lax${domain}`);
@@ -75,11 +76,9 @@ export async function POST(request: Request) {
   const own = normalizeEmail(user.email);
   if (!isBrandEmail(own)) return json({ linked: false, reason: "not_brand" });
 
-  const body = await request.json().catch(() => ({}));
-  // Tenta o passe do cookie e o do navegador (localStorage); vale o primeiro válido.
-  const candidates = [cookieTicket(request), String(body?.ticket || "")].filter(Boolean);
-  const ticketStr = candidates.find(t => { const [p, sg] = t.split("."); return p && sg && safeEqual(sign(p), sg); }) || "";
-  if (!candidates.length) return json({ linked: false, reason: "no_ticket" });
+  // [owner 2026-12-04] Só o passe do cookie HttpOnly vale; body.ticket é ignorado.
+  const ticketStr = cookieTicket(request);
+  if (!ticketStr) return json({ linked: false, reason: "no_ticket" });
   const [payload, signature] = ticketStr.split(".");
   if (!payload || !signature || !safeEqual(sign(payload), signature)) return json({ linked: false, reason: "invalid" }, 400);
   let data: any = null;

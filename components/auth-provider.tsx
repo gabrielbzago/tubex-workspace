@@ -26,20 +26,20 @@ async function syncPrincipalLink(session:any){
     const token=session?.access_token;const email=String(session?.user?.email||"").toLowerCase();const uid=String(session?.user?.id||"");
     if(!token||!uid||linkingDone.has(uid))return;linkingDone.add(uid);
     const auth={Authorization:`Bearer ${token}`};
+    // [owner 2026-12-04] O passe agora fica só no cookie HttpOnly; limpa a cópia antiga do localStorage.
+    try{localStorage.removeItem(PRINCIPAL_KEY)}catch{}
     // Canal de marca: e-mail técnico @pages.plusgoogle.com ou conta sem e-mail.
     const isBrand=!email.includes("@")||/@pages\.plusgoogle\.com$/i.test(email);
     if(!isBrand){
       const res=await fetch("/api/account/principal-link",{headers:auth,cache:"no-store",credentials:"include"});
       const data=await res.json().catch(()=>null);
-      if(data?.ticket){try{localStorage.setItem(PRINCIPAL_KEY,data.ticket)}catch{};console.info("[TubeX] conta principal:",email)}else console.info("[TubeX] conta principal sem passe:",res.status,data)
+      if(data?.ok)console.info("[TubeX] conta principal:",email);else console.info("[TubeX] conta principal sem passe:",res.status,data)
       return;
     }
-    // O passe também vai em cookie (o servidor lê); o localStorage é só reserva.
-    let ticket="";try{ticket=localStorage.getItem(PRINCIPAL_KEY)||""}catch{}
-    const res=await fetch("/api/account/principal-link",{method:"POST",headers:{...auth,"Content-Type":"application/json"},body:JSON.stringify({ticket}),cache:"no-store",credentials:"include"});
+    // O passe vai só no cookie HttpOnly (credentials:"include"); o servidor lê de lá.
+    const res=await fetch("/api/account/principal-link",{method:"POST",headers:{...auth,"Content-Type":"application/json"},body:"{}",cache:"no-store",credentials:"include"});
     const data=await res.json().catch(()=>null);
     console.info("[TubeX] canal de marca:",data?.linked?`plano herdado de ${data.email}`:`não vinculado (${data?.reason==="no_ticket"?"entre uma vez com o e-mail principal neste navegador":data?.reason||res.status})`);
-    if(data?.reason==="invalid"||data?.reason==="expired"){try{localStorage.removeItem(PRINCIPAL_KEY)}catch{}}
     // Nunca recarregar a página aqui: no 1º login o token Google do canal escolhido
     // ainda está sendo salvo, e recarregar fazia o site abrir o canal anterior.
     // Só pede para o painel reler o plano.

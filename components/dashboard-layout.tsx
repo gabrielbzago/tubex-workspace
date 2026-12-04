@@ -60,12 +60,10 @@ export default function DashboardLayout({user}:{user:any}){
  const [lang,setLang]=useState<Lang>("pt-br"),[openLang,setOpenLang]=useState(false),[userData,setUserData]=useState<any>(null);
  const t=i18n[lang];
  useEffect(()=>{try{setSidebarCollapsed(localStorage.getItem("tubex-sidebar-collapsed")==="1")}catch{}},[]);
- const ownerEmails = [process.env.NEXT_PUBLIC_OWNER_EMAIL || "", ...(process.env.NEXT_PUBLIC_OWNER_EMAILS || "").split(","), "gabrielbzago@gmail.com"].map(v => v.trim().toLowerCase()).filter(Boolean);
- const ownerIds = (process.env.NEXT_PUBLIC_OWNER_USER_IDS || "").split(",").map(v => v.trim()).filter(Boolean);
- const userEmail = String(user?.email || "").trim().toLowerCase();
- // A autorização vem da identidade Supabase da conta TubeX, nunca do canal YouTube ativo.
- // O servidor também valida a role/allowlist antes de liberar qualquer endpoint administrativo.
- const isOwner = ownerVerified || ownerEmails.includes(userEmail) || ownerIds.includes(String(user?.id || "")) || ["owner","admin","administrator"].includes(String(userData?.role || userData?.user_role || userData?.account_role || userData?.plan || "").toLowerCase()) || userData?.is_owner === true || userData?.is_admin === true;
+ // [owner 2026-12-04] Menu/telas de Owner só com o "sim" do servidor (/api/account/owner-status ->
+ // isTubeXOwner). Nada vindo do navegador (e-mail, plano/role da tabela users, env pública) libera.
+ // As rotas de admin também exigem isTubeXOwner no servidor.
+ const isOwner = ownerVerified === true;
 
  useEffect(()=>{
   setOwnerVerified(false);
