@@ -6,6 +6,7 @@ import {
   consumeKeywordUsage,
   releaseKeywordUsage,
 } from "@/lib/tubex-backend";
+import { SEO_DAILY_LIMITS, seoLimitMessage } from "@/lib/tubex-plan";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,20 +42,15 @@ export async function POST(request: Request) {
       }, { status: 400 });
     }
 
-    let plan = await getAuthenticatedPlan(user.id, user.email);
-    if (["owner", "admin", "administrator"].includes(plan)) plan = "expert";
-    if (plan === "member") plan = "pro";
-    if (!["free", "pro", "expert"].includes(plan)) plan = "free";
-    const dailyLimit = plan === "free" ? 5 : plan === "pro" ? 50 : 0;
+    const plan = await getAuthenticatedPlan(user);
+    const dailyLimit = SEO_DAILY_LIMITS[plan];
 
     const quota = await consumeKeywordUsage(user.id, `tags:${source}:${keyword}`, dailyLimit);
     usageReservationId = quota.usageId;
     if (!quota.allowed) {
       return NextResponse.json({
         code: "PLAN_LIMIT_REACHED",
-        error: plan === "free"
-          ? "Você usou suas 5 análises gratuitas de hoje."
-          : "Você atingiu o limite de 50 análises de hoje.",
+        error: seoLimitMessage(plan),
         usage: { used: quota.used, limit: dailyLimit, remaining: 0, plan },
       }, { status: 429 });
     }
@@ -93,7 +89,7 @@ export async function POST(request: Request) {
     }
 
     // Free recebe três sugestões utilizáveis e uma pequena prévia bloqueada.
-    // Pro e Expert recebem a lista completa, conforme o editor da extensão.
+    // Planos pagos (Start, Pro e Expert) recebem a lista completa.
     const visibleLimit = plan === "free" ? 3 : tags.length;
     const responseTags = plan === "free" ? tags.slice(0, 13) : tags;
 

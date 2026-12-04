@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { ownerFromBearer } from "@/lib/tubex-route-cache";
 import { fetchAllPages } from "@/lib/tubex-paged";
 import Stripe from "stripe";
+import { resolveAccountPlan } from "@/lib/tubex-plan";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -449,6 +450,21 @@ async function detail(emailRaw: string, idRaw: string) {
   const daysSince = lastActivityAt ? Math.floor((now - ms(lastActivityAt)) / DAY) : null;
   const status = daysSince === null ? "inactive" : daysSince <= 7 ? "active" : daysSince <= 30 ? "at_risk" : "inactive";
 
+  // [fix plano 2026-12-04] O que o PAINEL DO SITE mostra para essa conta (mesma busca de
+  // /api/account/plan): e-mails consultados e o plano de cada um. Explica "pagou e aparece FREE".
+  let sitePlan: any = null;
+  if (primaryAuth?.id) {
+    try {
+      const { data: full } = await supabaseAdmin.auth.admin.getUserById(primaryAuth.id);
+      if (full?.user) {
+        const r = await resolveAccountPlan(full.user);
+        sitePlan = { plan: r.plan, email: r.email || null, ok: r.ok, emails: r.results.map((x) => ({ email: x.email, plan: x.plan, status: x.status, source: x.source })) };
+      }
+    } catch (error: any) {
+      console.warn("[admin user-search] sitePlan:", error?.message || error);
+    }
+  }
+
   return json({
     profile: {
       name: str(mainRow.name || mainRow.full_name || primaryAuth?.name || firstInstall?.name || primaryEmail.split("@")[0] || "Sem nome"),
@@ -470,6 +486,7 @@ async function detail(emailRaw: string, idRaw: string) {
     },
     last: { activityAt: lastActivityAt, actionAt: lastActionAt, openAt: lastOpenAt, useAt: lastUseAt, loginAt: lastLoginAt, extensionAt: lastExtensionAt, aiAt: lastAiAt },
     usageSignal,
+    sitePlan,
     // Cada e-mail ligado à pessoa: da mesma conta ou provável pelo nome, e se está em uso.
     accounts: [...emails].map((e) => {
       const evs = events.filter((x) => emailOf(x) === e);

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getResendFromEmail } from "@/lib/resend-config";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { findCreditPack } from "@/lib/tubex-ai-packs";
+import { effectivePlanFromRow, planRank } from "@/lib/tubex-plan";
 
 export const runtime = "nodejs";
 
@@ -236,6 +237,36 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
       .from("users")
       .update({ subscribed_at: subscriptionStartedAt })
       .eq("email", email);
+  }
+
+  // [fix plano 2026-12-04] Rede de segurança: quem já tinha conta Free e assinou
+  // ficava Free se o webhook do backend atrasasse/falhasse (a linha existente era
+  // ignorada acima). Aqui só SOBE o plano, nunca rebaixa, e só com o preço da
+  // assinatura nova reconhecido — o backend continua dono de downgrade/cancelamento.
+  if (subscriptionId && KNOWN_PLANS.has(plan)) {
+    try {
+      const { data: rows } = await supabaseAdmin
+        .from("users")
+        .select("id,plan,status")
+        .eq("email", email)
+        .limit(5);
+      for (const row of rows || []) {
+        if (planRank(plan) <= planRank(effectivePlanFromRow(row).plan)) continue;
+        await supabaseAdmin
+          .from("users")
+          .update({
+            plan,
+            status: "active",
+            stripe_customer_id: customerId || null,
+            stripe_subscription_id: subscriptionId,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", row.id);
+        console.log("[TubeX webhook] plano elevado no checkout:", { email, from: row.plan, to: plan });
+      }
+    } catch (error) {
+      console.error("❌ CHECKOUT PLAN SAFETY NET:", error);
+    }
   }
 
   if (!affiliateCode || !subscriptionId) return;

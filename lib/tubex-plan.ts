@@ -42,6 +42,8 @@ export type ResolvedPlan = {
   source: PlanLookup["source"];
   checkedEmails: string[];
   results: PlanLookup[];
+  /** false = todas as fontes falharam (erro técnico): não dá para afirmar que é Free. */
+  ok: boolean;
 };
 
 const cache = new Map<string, { at: number; value: PlanLookup }>();
@@ -138,21 +140,31 @@ export async function lookupPlanByEmail(rawEmail: string): Promise<PlanLookup> {
 
 export async function resolveBestPlan(emails: string[]): Promise<ResolvedPlan> {
   const unique = [...new Set(emails.map(normalizeEmail).filter(Boolean))];
-  if (!unique.length) return { plan: "free", email: "", status: null, source: "none", checkedEmails: [], results: [] };
+  if (!unique.length) return { plan: "free", email: "", status: null, source: "none", checkedEmails: [], results: [], ok: true };
   const results = await Promise.all(unique.map(email => lookupPlanByEmail(email)));
   let best = results[0];
   for (const result of results) {
     if (planRank(result.plan) > planRank(best.plan)) best = result;
   }
-  return { plan: best.plan, email: best.email, status: best.status, source: best.source, checkedEmails: unique, results };
+  // Achou plano pago em algum e-mail = certo. Free só é "certo" se alguma fonte respondeu.
+  const ok = planRank(best.plan) > 0 || results.some(result => result.ok);
+  return { plan: best.plan, email: best.email, status: best.status, source: best.source, checkedEmails: unique, results, ok };
 }
 
 type AuthLikeUser = {
   id?: string | null;
   email?: string | null;
   user_metadata?: Record<string, unknown> | null;
-  identities?: Array<{ identity_data?: Record<string, unknown> | null; email?: string | null }> | null;
+  /** Só o servidor grava app_metadata: e-mails de compra confirmados por código. */
+  app_metadata?: Record<string, unknown> | null;
+  identities?: Array<{ id?: string | null; provider?: string | null; identity_data?: Record<string, unknown> | null; email?: string | null }> | null;
 };
+
+/** E-mails de compra que a pessoa confirmou por código (POST /api/account/plan-link). */
+export function linkedPlanEmails(user: AuthLikeUser): string[] {
+  const raw = user.app_metadata?.tubex_plan_emails;
+  return Array.isArray(raw) ? raw.map(normalizeEmail).filter(Boolean).slice(0, 5) : [];
+}
 
 /**
  * Todos os e-mails que comprovadamente pertencem a esta conta:
@@ -164,9 +176,15 @@ type AuthLikeUser = {
 export async function collectAccountEmails(user: AuthLikeUser): Promise<string[]> {
   const emails: string[] = [normalizeEmail(user.email)];
   emails.push(normalizeEmail(user.user_metadata?.email));
+  emails.push(...linkedPlanEmails(user));
+  const googleSubs = new Set<string>();
   for (const identity of user.identities || []) {
     emails.push(normalizeEmail(identity?.identity_data?.email));
     emails.push(normalizeEmail(identity?.email));
+    if (String(identity?.provider || "") === "google") {
+      const sub = String(identity?.identity_data?.sub || identity?.identity_data?.provider_id || identity?.id || "").trim();
+      if (/^\d{6,30}$/.test(sub)) googleSubs.add(sub);
+    }
   }
 
   const userIds = new Set<string>();
@@ -184,17 +202,22 @@ export async function collectAccountEmails(user: AuthLikeUser): Promise<string[]
       for (const row of data || []) if (row?.id) userIds.add(String(row.id));
     } catch {}
   }
+  const lookups: PromiseLike<void>[] = [];
   if (userIds.size) {
-    try {
-      const { data } = await supabaseAdmin
-        .from("tubex_installations")
-        .select("email")
-        .in("user_id", [...userIds])
-        .limit(20);
-      for (const row of data || []) emails.push(normalizeEmail(row?.email));
-    } catch {}
+    // Instalações da extensão ligadas a esta conta do site.
+    lookups.push(supabaseAdmin.from("tubex_installations").select("email").in("user_id", [...userIds]).limit(20)
+      .then(({ data }) => { for (const row of data || []) emails.push(normalizeEmail(row?.email)); }, () => {}));
+    // Conta Google que autorizou cada canal do YouTube conectado (pode ser outro e-mail).
+    lookups.push(supabaseAdmin.from("tubex_google_channels").select("google_email").in("user_id", [...userIds]).limit(20)
+      .then(({ data }) => { for (const row of data || []) emails.push(normalizeEmail((row as any)?.google_email)); }, () => {}));
   }
-  return [...new Set(emails.filter(Boolean))];
+  if (googleSubs.size) {
+    // Mesma conta Google na extensão (instalação ainda não ligada ao site).
+    lookups.push(supabaseAdmin.from("tubex_installations").select("email").in("google_sub", [...googleSubs]).limit(20)
+      .then(({ data }) => { for (const row of data || []) emails.push(normalizeEmail(row?.email)); }, () => {}));
+  }
+  await Promise.all(lookups);
+  return [...new Set(emails.filter(email => email.includes("@")))].slice(0, 12);
 }
 
 export async function resolveAccountPlan(user: AuthLikeUser): Promise<ResolvedPlan> {
@@ -210,15 +233,41 @@ export async function resolveAccountPlan(user: AuthLikeUser): Promise<ResolvedPl
       results: checkedEmails.map(email => ({
         email, plan: "owner", status: "active", source: "owner_allowlist" as const, ok: true,
       })),
+      ok: true,
     };
   }
   return resolveBestPlan(checkedEmails);
 }
 
 /** Plano usado pelos recursos do site (owner/admin contam como expert). */
-export function featurePlan(plan: string) {
+export function featurePlan(plan: string): "free" | "start" | "pro" | "expert" {
   const normalized = normalizePlanName(plan);
   if (normalized === "owner") return "expert";
   if (normalized === "member") return "pro";
-  return normalized;
+  return normalized as "free" | "start" | "pro" | "expert";
+}
+
+/**
+ * Plano dos recursos (pesquisa, tags, trends, concorrentes) com a MESMA busca da
+ * barra lateral e do TubeX AI: todos os e-mails da conta + planoSB + status.
+ * Antes essas rotas liam só users.plan pelo id/e-mail do login, sem status, e
+ * quem assinou pela extensão com outro e-mail ficava Free nelas.
+ */
+export async function resolveFeaturePlan(user: AuthLikeUser) {
+  try {
+    const resolved = await resolveAccountPlan(user);
+    return featurePlan(resolved.plan);
+  } catch {
+    return "free" as const;
+  }
+}
+
+/** Análises SEO por dia, como na página de planos (0 = ilimitado). */
+export const SEO_DAILY_LIMITS: Record<"free" | "start" | "pro" | "expert", number> = { free: 10, start: 30, pro: 50, expert: 0 };
+
+export function seoLimitMessage(plan: "free" | "start" | "pro" | "expert") {
+  const limit = SEO_DAILY_LIMITS[plan];
+  return plan === "free"
+    ? `Você usou suas ${limit} análises gratuitas de hoje.`
+    : `Você atingiu o limite de ${limit} análises de hoje do plano ${plan === "start" ? "Start" : "Pro"}.`;
 }

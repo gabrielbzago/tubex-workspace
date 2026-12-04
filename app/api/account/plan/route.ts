@@ -18,5 +18,7 @@ export async function GET(request: Request) {
     planEmail: resolved.email || null,
     source: resolved.source,
     checkedEmails: resolved.checkedEmails.length,
+    // false = erro técnico em todas as fontes; o painel não rebaixa para Free nesse caso.
+    ok: resolved.ok,
   }, { headers: { "Cache-Control": "no-store" } });
 }

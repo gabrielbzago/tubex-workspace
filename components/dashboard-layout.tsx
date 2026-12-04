@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect,useState } from "react";
+import { useEffect,useRef,useState } from "react";
+import PlanLinkCard from "./plan-link-card";
 import { Sparkles,Gauge,Home,Users,Settings,CreditCard,LifeBuoy,LogOut,ChevronDown,ChevronLeft,ExternalLink,ShieldCheck,Check,Menu,X,Search,Lightbulb,Download,Puzzle,ArrowRight,MonitorSmartphone,Activity,Trophy,Rss,ChevronRight,ChevronUp,TrendingUp,Eye,Video,BarChart3,Mail } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import ThemeToggle from "./theme-toggle";
@@ -69,6 +70,7 @@ export default function DashboardLayout({user}:{user:any}){
  useEffect(()=>{
   setOwnerVerified(false);
   setUserData(null);
+  setPlanReady(false);
   const readContext=()=>{try{const raw=localStorage.getItem("tubex-ai-channel-context");setChannelContext(raw?JSON.parse(raw):null)}catch{setChannelContext(null)}};
   readContext();window.addEventListener("tubex-channel-context",readContext);window.addEventListener("storage",readContext);
   let alive=true;
@@ -78,24 +80,36 @@ export default function DashboardLayout({user}:{user:any}){
     const res=await fetch("/api/achievements",{headers:{Authorization:`Bearer ${token}`},cache:"no-store"});if(!res.ok)return;const payload=await res.json();if(alive)setAchievementSummary(payload)}catch{} })();
   return()=>{alive=false;window.removeEventListener("tubex-channel-context",readContext);window.removeEventListener("storage",readContext)};
  },[user?.id,user?.email]);
+ // [fix plano 2026-12-04] O plano exibido vem do servidor, com a mesma busca da extensão e dos
+ // recursos: todos os e-mails da conta (login, Google, extensão, canais, e-mail de compra
+ // vinculado) + planoSB + status. Enquanto não responde, a barra não mostra "FREE" nem o
+ // convite "Seja Expert" (antes piscava FREE para assinante e ficava assim se a busca falhasse).
+ const [planReady,setPlanReady]=useState(false);
+ const planRequest=useRef(0);
+ async function loadPlan(){
+  const email=String(user?.email||"").trim().toLowerCase();
+  const id=++planRequest.current;
+  if(!email){setPlanReady(true);return}
+  try{
+   const {data}=await supabase.from("users").select("*").ilike("email",email.replace(/[\\%_]/g,(c:string)=>"\\"+c)).limit(1).maybeSingle();
+   if(id===planRequest.current)setUserData((prev:any)=>({...(data||{}),...(prev?.planSource?{plan:prev.plan,status:prev.status,planEmail:prev.planEmail,planSource:prev.planSource}:{})}));
+  }catch{}
+  try{
+   const {data:sessionData}=await supabase.auth.getSession();
+   const token=sessionData.session?.access_token;
+   if(!token)return;
+   const res=await fetch("/api/account/plan",{headers:{Authorization:`Bearer ${token}`},cache:"no-store"});
+   if(!res.ok||id!==planRequest.current)return;
+   const resolved=await res.json();
+   // ok:false = todas as fontes falharam: não rebaixa para Free o que a linha da conta já mostra.
+   if(resolved?.plan&&!(resolved.ok===false&&resolved.plan==="free"))setUserData((prev:any)=>({...(prev||{}),plan:resolved.plan,status:resolved.status||(resolved.plan==="free"?(prev?.status||"active"):"active"),planEmail:resolved.planEmail||null,planSource:resolved.source||"server"}));
+  }catch{}finally{if(id===planRequest.current)setPlanReady(true)}
+ }
  useEffect(()=>{const saved=localStorage.getItem("tubex-language") as Lang|null;const b=navigator.language.toLowerCase();const l=saved||(b.startsWith("pt-br")?"pt-br":b.startsWith("pt")?"pt-pt":b.startsWith("es")?"es":"en");setLang(l);document.documentElement.lang=l;window.dispatchEvent(new CustomEvent("tubex-language-change",{detail:l}));
-  (async()=>{
-   if(!user?.email)return;
-   const {data}=await supabase.from("users").select("*").ilike("email",String(user.email).trim().toLowerCase().replace(/[\\%_]/g,(c:string)=>"\\"+c)).limit(1).maybeSingle();
-   setUserData(data);
-   // O plano exibido vem do servidor, com a mesma busca da extensão: todos os
-   // e-mails da conta são consultados e o melhor plano vence (status validado).
-   try{
-    const {data:sessionData}=await supabase.auth.getSession();
-    const token=sessionData.session?.access_token;
-    if(!token)return;
-    const res=await fetch("/api/account/plan",{headers:{Authorization:`Bearer ${token}`},cache:"no-store"});
-    if(!res.ok)return;
-    const resolved=await res.json();
-    if(resolved?.plan)setUserData((prev:any)=>({...(prev||{}),plan:resolved.plan,status:resolved.status||(resolved.plan==="free"?(prev?.status||"active"):"active"),planEmail:resolved.planEmail||null}));
-   }catch{}
-  })();
- },[user?.email]);
+  void loadPlan();
+ },[user?.email]);// eslint-disable-line react-hooks/exhaustive-deps
+ // Depois de vincular um e-mail de compra (Conta e assinatura), o plano é relido sem recarregar a página.
+ useEffect(()=>{const onRefresh=()=>{void loadPlan()};window.addEventListener("tubex-plan-refresh",onRefresh);return()=>window.removeEventListener("tubex-plan-refresh",onRefresh)},[user?.email]);// eslint-disable-line react-hooks/exhaustive-deps
  useEffect(()=>{
   const trackStripeLink=(event:MouseEvent)=>{
    const target=event.target;
@@ -212,7 +226,7 @@ export default function DashboardLayout({user}:{user:any}){
   const module=moduleByTab[next];if(module)void supabase.auth.getSession().then(({data})=>recordWebProductEvent(data.session,"module_opened",module));
  }
  const navButton=(id:Tab,Icon:any,label:string,hint?:string,small=false)=><button key={id} title={hint?`${label} — ${hint}`:label} aria-label={label} data-tx-ai-target={id==="ai"?"":undefined} onClick={()=>selectTab(id)} aria-current={tab===id?"page":undefined} className={`tx-nav-item ${small?"is-small":""} ${tab===id?"is-active":""}`}><span className="tx-nav-icon"><Icon size={small?15:17}/></span><span className="min-w-0 flex-1 text-left"><span className="block truncate">{label}</span>{hint&&<small className="tx-nav-hint">{hint}</small>}</span>{id==="admin"&&<span className="tx-owner-pill">OWNER</span>}</button>;
- const planLabel=String(isOwner?"OWNER":(userData?.plan||"free")).toUpperCase();
+ const planLabel=isOwner?"OWNER":!planReady?"…":String(userData?.plan||"free").toUpperCase();
  return <div className={`tx-saas-shell ${sidebarCollapsed?"is-sidebar-collapsed":""} ${tab === "ai" ? "tx-shell-ai" : "tx-shell-page"} bg-[var(--tx-bg)] text-[var(--tx-text)]`}>
   <WelcomeSplash name={displayName} userId={String(user?.id||"")}/>
   <AIChatSpotlight tab={tab} userId={String(user?.id||"")} onOpen={()=>selectTab("ai")}/>
@@ -224,7 +238,7 @@ export default function DashboardLayout({user}:{user:any}){
     {ownerSection}
    </nav>
    <div className="tx-sidebar-bottom mt-auto space-y-2">
-    {!["expert","owner"].includes(plan)&&<button onClick={()=>selectTab("account")} className="tx-upgrade-card"><Sparkles size={15}/><span><b>Seja Expert</b><small>Análises ilimitadas e IA avançada</small></span></button>}
+    {planReady&&!["expert","owner"].includes(plan)&&<button onClick={()=>selectTab("account")} className="tx-upgrade-card"><Sparkles size={15}/><span><b>Seja Expert</b><small>Análises ilimitadas e IA avançada</small></span></button>}
     <a href="https://chromewebstore.google.com/detail/tubex-seo-analyzer-for-yo/lgddmmhnmkmkfhaodogcoecdecegemgk" target="_blank" rel="noreferrer" title="Extensão TubeX — Use dentro do YouTube" className="tx-extension-link"><span className="tx-extension-icon"><Puzzle size={15}/></span><span className="min-w-0 flex-1"><b>Extensão TubeX</b><small>Use dentro do YouTube</small></span><ExternalLink size={13}/></a>
     <div className="tx-sidebar-account"><div className="tx-sidebar-user" title={`${displayName} · Plano ${planLabel}`}><div className="tx-sidebar-avatar">{displayName.slice(0,1).toUpperCase()}</div><div className="min-w-0 flex-1"><p className="truncate text-[13px] font-bold">{displayName}</p><p className="truncate text-[11px] text-[var(--tx-muted)]">Plano {planLabel}</p></div></div><button onClick={logout} title="Sair da conta" aria-label="Sair da conta" className="tx-logout-wide"><LogOut size={16}/><span>Sair da conta</span></button></div>
    </div>
@@ -251,7 +265,7 @@ export default function DashboardLayout({user}:{user:any}){
     {tab==="achievements"&&<AchievementsCenter user={user}/>}
     {tab==="affiliate"&&<AffiliatePage userData={userData}/>}
     {tab==="admin"&&(isOwner?<AdminHub key={adminSub} initial={adminSub} onChange={setAdminSub}/>:<section className="tx-surface rounded-[22px] p-7"><p className="tx-kicker">ACESSO RESTRITO</p><h1 className="mt-2 text-3xl font-black">Área exclusiva do Owner</h1></section>)}
-    {tab==="account"&&<div className="space-y-5"><Account user={user} userData={userData} t={t} isOwner={isOwner}/><Billing user={user} userData={userData} t={t}/></div>}
+    {tab==="account"&&<div className="space-y-5"><Account user={user} userData={userData} t={t} isOwner={isOwner}/>{planReady&&!isOwner&&<PlanLinkCard plan={plan} planEmail={userData?.planEmail||null} loginEmail={String(user?.email||"")}/>}<Billing user={user} userData={userData} t={t}/></div>}
     {tab==="support"&&<Support t={t}/>}
    </div>
   </main>

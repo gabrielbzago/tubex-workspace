@@ -19,6 +19,7 @@ type Detail = {
   };
   last: { activityAt: string | null; actionAt: string | null; openAt: string | null; loginAt: string | null; extensionAt: string | null; aiAt: string | null };
   usageSignal: Signal;
+  sitePlan?: { plan: string; email: string | null; ok: boolean; emails: { email: string; plan: string; status: string | null; source: string }[] } | null;
   accounts?: LinkedAccount[];
   extensionStatus: { state: ExtState; lastSeen: string | null; silentDays: number | null; uninstalledAt: string | null };
   summary: { events: number; actions: number; actions30: number; realActions30: number; actions7: number; activeDays30: number; sessions30: number; firstEventAt: string | null; site: number; extension: number; quotaHits: number; lastQuotaAt: string | null; upgradeClicks: number; checkouts: number; aiRequests: number; aiOk: number; aiFailed: number; aiCreditsMonth: number; truncated: boolean; eventsError?: string | null };
@@ -307,6 +308,8 @@ function DetailBody({ d }: { d: Detail }) {
         <h4><CalendarClock size={14}/> Assinatura</h4>
         <dl>
           <div><dt>Plano</dt><dd>{d.profile.kind === "free" ? "Free" : d.profile.plan.toUpperCase()}{sub?.amount ? ` · R$ ${sub.amount.toFixed(2).replace(".", ",")}/${sub.interval === "year" ? "ano" : "mês"}` : ""}</dd></div>
+          {d.sitePlan && <div className={d.sitePlan.plan === "free" && d.profile.kind !== "free" ? "is-alert" : ""}><dt>No site</dt><dd title={d.sitePlan.emails.map((x) => `${x.email}: ${x.plan.toUpperCase()}${x.status ? ` (${x.status})` : ""}`).join("\n")}>{d.sitePlan.plan === "owner" ? "OWNER" : d.sitePlan.plan.toUpperCase()}{d.sitePlan.email ? ` · via ${d.sitePlan.email}` : ""}{d.sitePlan.ok === false ? " · sem resposta" : ""}</dd></div>}
+          {d.sitePlan && d.sitePlan.plan === "free" && d.profile.kind !== "free" && <div className="is-alert"><dt>Atenção</dt><dd>Pagou com outro e-mail. Peça para vincular em Conta e assinatura. E-mails lidos: {d.sitePlan.emails.map((x) => x.email).join(", ") || "—"}</dd></div>}
           <div><dt>Assinou em</dt><dd>{d.profile.subscribedAt ? fmt(d.profile.subscribedAt) : d.profile.kind === "free" ? "—" : "não registrada"}</dd></div>
           {sub && <div><dt>Stripe</dt><dd>{sub.status}</dd></div>}
           {sub?.cancelScheduled && <div className="is-alert"><dt>Acesso até</dt><dd>{fmt(sub.accessUntil)}</dd></div>}

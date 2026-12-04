@@ -20,9 +20,9 @@ export async function POST(request: Request) {
     const ownTitles = Array.isArray(body?.ownTitles) ? body.ownTitles.slice(0, 12).map((v: any) => String(v || "").slice(0, 120)) : [];
     if (niche.length < 2) return NextResponse.json({ error: "Informe o nicho para encontrar vídeos fora da curva." }, { status: 400 });
 
-    const plan = await getAuthenticatedPlan(user.id, user.email);
-    const isExpert = ["expert", "owner", "admin", "administrator"].includes(plan);
-    const isPro = isExpert || plan === "pro" || plan === "member";
+    const plan = await getAuthenticatedPlan(user);
+    const isExpert = plan === "expert";
+    const isPro = isExpert || plan === "pro";
     const seeds = [...new Set([niche, `${niche} dicas`, `como ${niche}`, ...ownTitles.slice(0, 2)].map(v => v.trim()).filter(Boolean))].slice(0, isExpert ? 4 : isPro ? 3 : 2);
     const searchResults = await Promise.all(seeds.map(async keyword => {
       try {

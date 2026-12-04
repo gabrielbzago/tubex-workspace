@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { resolveFeaturePlan } from "@/lib/tubex-plan";
 
 export async function getAuthenticatedUser(request: Request) {
   const authorization = request.headers.get("authorization") || "";
@@ -14,20 +15,13 @@ export async function getAuthenticatedUser(request: Request) {
   return data.user;
 }
 
-export async function getAuthenticatedPlan(userId: string, email?: string | null) {
-  try {
-    const byId = await supabaseAdmin.from("users").select("plan").eq("id", userId).maybeSingle();
-    const normalizePlan = (value: unknown) => {
-      const plan = String(value || "free").toLowerCase().trim();
-      return ["owner", "admin", "administrator"].includes(plan) ? "expert" : plan;
-    };
-    if (byId.data?.plan) return normalizePlan(byId.data.plan);
-    if (email) {
-      const byEmail = await supabaseAdmin.from("users").select("plan").eq("email", email.toLowerCase()).maybeSingle();
-      if (byEmail.data?.plan) return normalizePlan(byEmail.data.plan);
-    }
-  } catch {}
-  return "free";
+/**
+ * Plano dos recursos do site para a conta logada: free | start | pro | expert.
+ * Usa a mesma busca da barra lateral e do TubeX AI (todos os e-mails da conta,
+ * planoSB da extensão e status da assinatura). Owner conta como expert.
+ */
+export async function getAuthenticatedPlan(user: Parameters<typeof resolveFeaturePlan>[0]) {
+  return resolveFeaturePlan(user);
 }
 
 export async function callTubeXBackend(path: "/youtube" | "/youtube-channel" | "/trends" | "/ai", body: Record<string, unknown>) {

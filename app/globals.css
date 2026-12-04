@@ -1962,3 +1962,31 @@ html .tx-dashboard-content.is-page :is(input,textarea)::placeholder{
 .tx-sidebar.is-collapsed .tx-sidebar-user>div:not(.tx-sidebar-avatar){display:none}
 .tx-sidebar.is-collapsed .tx-logout-wide{min-height:40px;padding:0}
 .tx-sidebar.is-collapsed .tx-logout-wide>span{display:none}
+
+/* [fix plano 2026-12-04] Cartão "Assinou com outro e-mail?" em Conta e assinatura. */
+.tx-saas-shell .tx-plan-link{position:relative;overflow:hidden;border-color:color-mix(in srgb,var(--tx-gold,#f2c94c) 32%,var(--tx-border));animation:tx-plan-link-in .35s ease both}
+.tx-saas-shell .tx-plan-link::before{content:"";position:absolute;inset:-40% -20% auto auto;width:260px;height:260px;border-radius:50%;background:radial-gradient(circle,color-mix(in srgb,var(--tx-gold,#f2c94c) 14%,transparent),transparent 70%);pointer-events:none}
+.tx-saas-shell .tx-plan-link-head{position:relative;display:flex;gap:14px;align-items:flex-start}
+.tx-saas-shell .tx-plan-link-icon{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:12px;color:var(--tx-gold,#f2c94c);background:color-mix(in srgb,var(--tx-gold,#f2c94c) 12%,var(--tx-surface-2));border:1px solid color-mix(in srgb,var(--tx-gold,#f2c94c) 30%,transparent)}
+.tx-saas-shell .tx-plan-link-list{position:relative;display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0;padding:0;list-style:none}
+.tx-saas-shell .tx-plan-link-list li{display:flex;align-items:center;gap:6px;max-width:100%;padding:6px 10px;border-radius:999px;border:1px solid var(--tx-border);background:var(--tx-surface-2);font-size:12px;font-weight:700;color:var(--tx-text)}
+.tx-saas-shell .tx-plan-link-list li svg{flex:none;color:#3ccf91}
+.tx-saas-shell .tx-plan-link-note{position:relative;margin:12px 0 0;padding:10px 12px;border-radius:12px;font-size:12.5px;line-height:1.5}
+.tx-saas-shell .tx-plan-link-note.is-ok{background:color-mix(in srgb,#3ccf91 12%,transparent);color:color-mix(in srgb,#3ccf91 80%,var(--tx-text))}
+.tx-saas-shell .tx-plan-link-note.is-error{background:color-mix(in srgb,#ff6b6b 12%,transparent);color:color-mix(in srgb,#ff6b6b 85%,var(--tx-text))}
+.tx-saas-shell .tx-plan-link-form{position:relative;display:grid;gap:12px;margin-top:16px;animation:tx-plan-link-in .25s ease both}
+.tx-saas-shell .tx-plan-link-field{display:grid;gap:6px}
+.tx-saas-shell .tx-plan-link-field span{font-size:12px;font-weight:700;color:var(--tx-muted);overflow-wrap:anywhere}
+html .tx-saas-shell .tx-plan-link-field input{width:100%;height:46px;padding:0 14px;border-radius:12px;border:1px solid var(--tx-border);background:var(--tx-surface-2);color:var(--tx-text);font-size:15px;font-weight:600;outline:0;transition:border-color .18s,box-shadow .18s}
+html .tx-saas-shell .tx-plan-link-field input:focus{border-color:color-mix(in srgb,var(--tx-accent) 70%,transparent);box-shadow:0 0 0 4px color-mix(in srgb,var(--tx-accent) 14%,transparent)}
+html .tx-saas-shell .tx-plan-link-field input.is-code{max-width:220px;letter-spacing:.45em;font-size:20px;font-weight:800;text-align:center}
+.tx-saas-shell .tx-plan-link-actions{display:flex;flex-wrap:wrap;gap:10px}
+.tx-saas-shell .tx-plan-link-actions .tx-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.tx-saas-shell .tx-plan-link-spin{animation:tx-plan-link-spin .8s linear infinite}
+@keyframes tx-plan-link-spin{to{transform:rotate(360deg)}}
+@keyframes tx-plan-link-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media (max-width:640px){
+  .tx-saas-shell .tx-plan-link-actions .tx-btn{flex:1 1 140px}
+  html .tx-saas-shell .tx-plan-link-field input.is-code{max-width:none}
+}
+@media (prefers-reduced-motion:reduce){.tx-saas-shell .tx-plan-link,.tx-saas-shell .tx-plan-link-form{animation:none}}

@@ -7,10 +7,8 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   const user = await getAuthenticatedUser(request);
   if (!user) return NextResponse.json({ error: "Sessão inválida." }, { status: 401 });
-  let plan = await getAuthenticatedPlan(user.id, user.email);
-  if (["owner", "admin", "administrator"].includes(plan)) plan = "expert";
-  if (plan === "member") plan = "pro";
-  if (!["pro", "expert"].includes(plan)) {
+  const plan = await getAuthenticatedPlan(user);
+  if (plan !== "pro" && plan !== "expert") {
     return NextResponse.json({
       success: false,
       error: "PLAN_UPGRADE_REQUIRED",

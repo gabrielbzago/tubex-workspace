@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { buildTubeXKeywordAnalysis } from "@/lib/tubex-seo-engine";
+import { SEO_DAILY_LIMITS, seoLimitMessage } from "@/lib/tubex-plan";
 import { callTubeXBackend, getAuthenticatedPlan, getAuthenticatedUser, consumeKeywordUsage, releaseKeywordUsage } from "@/lib/tubex-backend";
 
 export const runtime = "nodejs";
@@ -19,11 +20,8 @@ export async function POST(request: Request) {
     const keyword = String(body?.keyword || "").trim().replace(/\s+/g, " ").slice(0, 100);
     if (keyword.length < 2) return NextResponse.json({ code: "INVALID_KEYWORD", error: "Digite uma palavra-chave com pelo menos 2 caracteres para começar." }, { status: 400 });
 
-    let plan = await getAuthenticatedPlan(user.id, user.email);
-    if (["owner", "admin", "administrator"].includes(plan)) plan = "expert";
-    if (plan === "member") plan = "pro";
-    if (!["free", "pro", "expert"].includes(plan)) plan = "free";
-    const dailyLimit = plan === "free" ? 5 : plan === "pro" ? 50 : 0;
+    const plan = await getAuthenticatedPlan(user);
+    const dailyLimit = SEO_DAILY_LIMITS[plan];
 
     // Atomic daily quota check (São Paulo timezone) before spending backend resources.
     const quota = await consumeKeywordUsage(user.id, keyword, dailyLimit);
@@ -31,9 +29,7 @@ export async function POST(request: Request) {
     if (!quota.allowed) {
       return NextResponse.json({
         code: "PLAN_LIMIT_REACHED",
-        error: plan === "free"
-          ? "Você usou suas 5 análises gratuitas de hoje."
-          : "Você atingiu o limite de 50 análises de hoje.",
+        error: seoLimitMessage(plan),
         usage: { used: quota.used, limit: dailyLimit, remaining: 0, plan },
       }, { status: 429 });
     }
