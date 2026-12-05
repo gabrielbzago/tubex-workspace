@@ -119,6 +119,30 @@ export default function DashboardLayout({user}:{user:any}){
    try{const loginEmail=String(user?.email||"").trim().toLowerCase();if(loginEmail){const url=new URL(link.href);const key=url.pathname.includes("/api/checkout")?"email":"prefilled_email";if(!url.searchParams.get(key)){url.searchParams.set(key,loginEmail);link.href=url.toString()}}}catch{}
    const plan=String(link.textContent||"assinatura").trim().replace(/\s+/g," ").slice(0,40);
    void supabase.auth.getSession().then(({data})=>recordWebProductEvent(data.session,"upgrade_clicked","billing",{plan,source:"stripe_checkout_link"}));
+   // [upgrade 2026-12-05] Checkout do TubeX passa pela rota com login: quem já assina
+   // outro plano TROCA o plano da assinatura atual (sem criar uma segunda assinatura).
+   // Se a rota falhar, abre o link antigo.
+   try{
+    const checkoutUrl=new URL(link.href);
+    if(checkoutUrl.hostname==="tubex-backend.vercel.app"&&checkoutUrl.pathname==="/api/checkout"&&checkoutUrl.searchParams.get("plan")&&!checkoutUrl.searchParams.has("upgrade")){
+     event.preventDefault();
+     const win=window.open("about:blank","_blank");
+     const fallback=link.href;
+     void (async()=>{
+      let target=fallback;
+      try{
+       const {data}=await supabase.auth.getSession();
+       const token=data.session?.access_token;
+       if(token){
+        const res=await fetch("https://tubex-backend.vercel.app/api/checkout?action=start",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`},body:JSON.stringify({plan:checkoutUrl.searchParams.get("plan"),cycle:checkoutUrl.searchParams.get("cycle")||"monthly",ref:checkoutUrl.searchParams.get("ref")||""}),cache:"no-store"});
+        const payload=await res.json().catch(()=>null);
+        if(res.ok&&typeof payload?.url==="string"&&/^https:\/\//.test(payload.url))target=payload.url;
+       }
+      }catch{}
+      if(win&&!win.closed)win.location.href=target;else window.location.href=target;
+     })();
+    }
+   }catch{}
   };
   document.addEventListener("click",trackStripeLink,true);
   return()=>document.removeEventListener("click",trackStripeLink,true);

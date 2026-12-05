@@ -65,6 +65,20 @@ export async function POST(req: Request) {
     }
 
     /*
+     * [upgrade 2026-12-05] Rota antiga (preços antigos e sem checar se a pessoa já
+     * assina). Agora só devolve o checkout do backend, que não cria uma segunda
+     * assinatura para quem já assina (mostra a troca de plano no TubeX logado).
+     */
+    if (plan === "start" || plan === "pro" || plan === "expert") {
+      const target = new URL("https://tubex-backend.vercel.app/api/checkout");
+      target.searchParams.set("plan", plan);
+      target.searchParams.set("cycle", "monthly");
+      if (email) target.searchParams.set("email", email);
+      if (affiliateCode) target.searchParams.set("ref", affiliateCode);
+      return NextResponse.json({ url: target.toString() });
+    }
+
+    /*
      * Os links anuais continuam sendo os Payment Links Stripe já
      * existentes na landing. Este endpoint continua responsável
      * pelos checkouts de assinatura que usam os Price IDs da API atual.
