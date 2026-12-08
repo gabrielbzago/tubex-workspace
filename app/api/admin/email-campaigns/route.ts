@@ -16,6 +16,51 @@ async function owner(request: Request) {
   return !error && data.user && await isTubeXOwner(data.user) ? data.user : null;
 }
 
+// [08/12/2026] Filtros da campanha: tempo de uso (dias desde a 1ª instalação
+// da extensão ou criação da conta) e plano (pagantes / free). Se os dados do
+// filtro falharem, a campanha NÃO é enviada (melhor não mandar do que mandar
+// para todo mundo).
+type Filters = { minDays: number; audience: "all" | "paid" | "free" };
+const PAID = new Set(["start", "member", "pro", "expert", "agency", "owner"]);
+function readFilters(src: any): Filters {
+  const minDays = [0, 7, 14, 30, 60].includes(Number(src?.minDays)) ? Number(src.minDays) : 0;
+  const audience = src?.audience === "paid" || src?.audience === "free" ? src.audience : "all";
+  return { minDays, audience };
+}
+async function filteredRecipients(filters: Filters) {
+  const list = await recipients();
+  if (!filters.minDays && filters.audience === "all") return list;
+  const [installs, users] = await Promise.all([
+    filters.minDays ? fetchAllPages((from, to) => supabaseAdmin.from("tubex_installations").select("email,first_seen").not("email", "is", null).range(from, to)) : Promise.resolve({ rows: [] as any[] } as any),
+    filters.audience !== "all" ? fetchAllPages((from, to) => supabaseAdmin.from("users").select("email,plan").range(from, to)) : Promise.resolve({ rows: [] as any[] } as any),
+  ]);
+  if ((installs as any).error || (users as any).error || (installs as any).truncated || (users as any).truncated) throw new Error("Não foi possível aplicar os filtros agora. Nada foi enviado.");
+  const firstSeen = new Map<string, number>();
+  for (const row of (installs as any).rows || []) {
+    const email = String(row.email || "").trim().toLowerCase(); const t = Date.parse(row.first_seen);
+    if (email && Number.isFinite(t) && (!firstSeen.has(email) || t < firstSeen.get(email)!)) firstSeen.set(email, t);
+  }
+  const planByEmail = new Map<string, string>();
+  for (const row of (users as any).rows || []) {
+    const email = String(row.email || "").trim().toLowerCase(); const plan = String(row.plan || "free").toLowerCase();
+    if (!email) continue;
+    // Linha duplicada: vale o maior (pagante ganha).
+    if (!planByEmail.has(email) || PAID.has(plan)) planByEmail.set(email, plan);
+  }
+  const cutoff = Date.now() - filters.minDays * 86_400_000;
+  return list.filter((r: any) => {
+    if (filters.minDays) {
+      const since = Math.min(firstSeen.get(r.email) ?? Infinity, Number.isFinite(r.createdAt) ? r.createdAt : Infinity);
+      if (!(since <= cutoff)) return false;
+    }
+    if (filters.audience !== "all") {
+      const paid = PAID.has(planByEmail.get(r.email) || "free");
+      if (filters.audience === "paid" ? !paid : paid) return false;
+    }
+    return true;
+  });
+}
+
 async function recipients() {
   const [auth, prefsResult] = await Promise.all([
     fetchAllPages((from, to) => supabaseAdmin.auth.admin.listUsers({ page: Math.floor(from / 1000) + 1, perPage: 1000 }).then(({ data, error }) => ({ data: data?.users as any[] || null, error: error ? { message: error.message } : null })), { maxRows: 50_000 }),
@@ -23,20 +68,27 @@ async function recipients() {
   ]);
   const optedIn = new Map((prefsResult.rows || []).map((row: any) => [String(row.user_id), row.marketing_enabled === true]));
   return auth.rows.filter((user: any) => user.email && optedIn.get(String(user.id)) === true)
-    .map((user: any) => ({ id: String(user.id), email: String(user.email).trim().toLowerCase(), name: String(user.user_metadata?.full_name || user.user_metadata?.name || user.email.split("@")[0]) }))
+    .map((user: any) => ({ id: String(user.id), email: String(user.email).trim().toLowerCase(), name: String(user.user_metadata?.full_name || user.user_metadata?.name || user.email.split("@")[0]), createdAt: Date.parse(user.created_at) }))
     .filter((user: any, index: number, all: any[]) => all.findIndex((candidate) => candidate.email === user.email) === index);
 }
 
 export async function GET(request: Request) {
   if (!await owner(request)) return NextResponse.json({ error: "forbidden" }, { status: 403 });
-  const [list, logs] = await Promise.all([
-    recipients(),
+  const url = new URL(request.url);
+  let list: any[] = [];
+  let filterError = "";
+  const listPromise = filteredRecipients(readFilters({ minDays: url.searchParams.get("minDays"), audience: url.searchParams.get("audience") })).catch((e: any) => { filterError = e?.message || "filtro"; return []; });
+  const [listResult, logs] = await Promise.all([
+    listPromise,
     supabaseAdmin.from("achievement_email_logs").select("id,email,kind,status,created_at,error").like("kind", "campaign:%").order("created_at", { ascending: false }).limit(30),
   ]);
-  return NextResponse.json({ recipients: list.length, recent: logs.data || [], emailReady: Boolean(process.env.RESEND_API_KEY && getResendFromEmail()) }, { headers: { "Cache-Control": "private, no-store" } });
+  list = listResult;
+  return NextResponse.json({ recipients: list.length, filterError: filterError || null, recent: logs.data || [], emailReady: Boolean(process.env.RESEND_API_KEY && getResendFromEmail()) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] || char));
+// Links https:// no texto viram clicáveis (depois do escape, só URLs simples).
+const linkify = (html: string) => html.replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, (url) => `<a href="${url}" style="color:#b7791f;font-weight:700">${url}</a>`);
 function unsubscribeUrl(userId: string, email: string) {
   const payload = Buffer.from(JSON.stringify({ userId, email })).toString("base64url");
   const signature = createHmac("sha256", process.env.SUPABASE_SERVICE_ROLE_KEY || "").update(payload).digest("base64url");
@@ -53,15 +105,22 @@ export async function POST(request: Request) {
   const subject = String(body.subject || "").trim().slice(0, 160);
   const content = String(body.content || "").trim().slice(0, 12_000);
   if (subject.length < 3 || content.length < 5) return NextResponse.json({ error: "Informe um assunto e uma mensagem válida." }, { status: 400 });
-  const list = await recipients();
-  const campaign = `campaign:${crypto.randomUUID()}`;
+  // Teste: manda só para o e-mail do próprio Owner, com o mesmo layout.
+  let list: any[];
+  if (body.test === true) {
+    list = [{ id: String(admin.id), email: String(admin.email || "").trim().toLowerCase(), name: String(admin.user_metadata?.full_name || admin.user_metadata?.name || "Owner") }].filter(r => r.email);
+  } else {
+    try { list = await filteredRecipients(readFilters(body)); }
+    catch (error: any) { return NextResponse.json({ error: error?.message || "Falha nos filtros. Nada foi enviado." }, { status: 503 }); }
+  }
+  const campaign = `campaign:${body.test === true ? "test:" : ""}${crypto.randomUUID()}`;
   let sent = 0, failed = 0;
   for (let offset = 0; offset < list.length; offset += 100) {
     const group = list.slice(offset, offset + 100);
     const batch = group.map((recipient) => ({
       from, to: [recipient.email], subject,
       headers: { "List-Unsubscribe": `<${unsubscribeUrl(recipient.id, recipient.email)}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
-      html: `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;padding:28px;color:#171923;line-height:1.6"><div style="background:#171923;color:#f5c84c;padding:18px 22px;border-radius:12px;font-size:22px;font-weight:800">TubeX</div><p>Olá, ${escapeHtml(recipient.name)}!</p><div>${escapeHtml(content).replace(/\n/g, "<br>")}</div><p style="margin-top:28px;font-size:12px;color:#697386">Você recebe este comunicado porque ativou novidades por e-mail nas preferências do TubeX. <a href="${unsubscribeUrl(recipient.id, recipient.email)}">Cancelar inscrição</a>.</p></div>`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;padding:28px;color:#171923;line-height:1.6"><div style="background:#171923;color:#f5c84c;padding:18px 22px;border-radius:12px;font-size:22px;font-weight:800">TubeX</div><p>Olá, ${escapeHtml(recipient.name)}!</p><div>${linkify(escapeHtml(content)).replace(/\n/g, "<br>")}</div><p style="margin-top:28px;font-size:12px;color:#697386">Você recebe este comunicado porque ativou novidades por e-mail nas preferências do TubeX. <a href="${unsubscribeUrl(recipient.id, recipient.email)}">Cancelar inscrição</a>.</p></div>`,
     }));
     try {
       // Um destinatário por mensagem evita expor os e-mails uns aos outros.

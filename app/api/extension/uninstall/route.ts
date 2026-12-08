@@ -16,8 +16,13 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const installId = String(url.searchParams.get("i") || url.searchParams.get("install_id") || "").replace(/[^\w.:-]/g, "").slice(0, 64);
-  const home = new URL("/?tchau=1", url.origin);
-  if (!installId || installId.startsWith("web-")) return NextResponse.redirect(home);
+  // [TubeX feedback 2026-12-08] Depois de registrar, abre a pesquisa curta de
+  // motivo (/tchau). A página é estática e não depende do banco para abrir.
+  const version = String(url.searchParams.get("v") || "").replace(/[^\w.-]/g, "").slice(0, 20);
+  const survey = new URL("/tchau", url.origin);
+  if (installId && !installId.startsWith("web-")) survey.searchParams.set("i", installId);
+  if (version) survey.searchParams.set("v", version);
+  if (!installId || installId.startsWith("web-")) return NextResponse.redirect(survey);
   try {
     const { data: install } = await supabaseAdmin.from("tubex_installations").select("install_id,user_id").eq("install_id", installId).maybeSingle();
     // Só registra instalações conhecidas (evita lixo de links inventados).
@@ -42,5 +47,5 @@ export async function GET(request: Request) {
   } catch (error: any) {
     console.warn("[TubeX uninstall]", error?.message || error);
   }
-  return NextResponse.redirect(home);
+  return NextResponse.redirect(survey);
 }

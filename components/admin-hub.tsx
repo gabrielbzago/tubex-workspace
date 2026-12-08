@@ -6,9 +6,10 @@ import AdminAffiliates from "./admin-affiliates";
 import CancellationAdmin from "./cancellation-center";
 import AdminEmailCampaigns from "./admin-email-campaigns";
 import AdminUserSearch from "./admin-user-search";
+import AdminFeedback from "./admin-feedback";
 
-type Sub = "analytics" | "subscribers" | "usage" | "cancellations" | "affiliates" | "emails";
-const TABS: [Sub, string][] = [["analytics", "Analytics"], ["subscribers", "Assinantes"], ["usage", "Uso (free)"], ["cancellations", "Cancelamentos"], ["affiliates", "Afiliados"], ["emails", "E-mails"]];
+type Sub = "analytics" | "subscribers" | "usage" | "cancellations" | "affiliates" | "emails" | "feedback";
+const TABS: [Sub, string][] = [["analytics", "Analytics"], ["subscribers", "Assinantes"], ["usage", "Uso (free)"], ["cancellations", "Cancelamentos"], ["feedback", "Feedback"], ["affiliates", "Afiliados"], ["emails", "E-mails"]];
 export default function AdminHub({ initial = "analytics", onChange }: { initial?: Sub; onChange?: (s: Sub) => void }) {
   const [sub, setSubState] = useState<Sub>(initial);
   const [subscriberLookup, setSubscriberLookup] = useState<{ accountKey: string } | null>(null);
@@ -36,6 +37,7 @@ export default function AdminHub({ initial = "analytics", onChange }: { initial?
         {sub === "cancellations" && <CancellationAdmin />}
         {sub === "affiliates" && <AdminAffiliates />}
         {sub === "emails" && <AdminEmailCampaigns />}
+        {sub === "feedback" && <AdminFeedback />}
       </div>
     </div>
   );

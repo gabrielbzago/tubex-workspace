@@ -2,7 +2,7 @@
 
 import { useEffect,useRef,useState } from "react";
 import PlanLinkCard from "./plan-link-card";
-import { Sparkles,Gauge,Home,Users,Settings,CreditCard,LifeBuoy,LogOut,ChevronDown,ChevronLeft,ExternalLink,ShieldCheck,Check,Menu,X,Search,Lightbulb,Download,Puzzle,ArrowRight,MonitorSmartphone,Activity,Trophy,Rss,ChevronRight,ChevronUp,TrendingUp,Eye,Video,BarChart3,Mail } from "lucide-react";
+import { Sparkles,Gauge,Home,Users,Settings,CreditCard,LifeBuoy,LogOut,ChevronDown,ChevronLeft,ExternalLink,ShieldCheck,Check,Menu,X,Search,Lightbulb,Download,Puzzle,ArrowRight,MonitorSmartphone,Activity,Trophy,Rss,ChevronRight,ChevronUp,TrendingUp,Eye,Video,BarChart3,Mail,MessageSquare } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import ThemeToggle from "./theme-toggle";
 import AffiliatePage from "./affiliate-page";
@@ -20,6 +20,7 @@ import ChannelHome from "./channel-home";
 import OptimizeView from "./optimize-view";
 import ResearchView from "./research-view";
 import AdminHub from "./admin-hub";
+import SiteFeedback from "./site-feedback";
 import WelcomeSplash from "./welcome-splash";
 import AIChatSpotlight from "./ai-chat-spotlight";
 import YouTubeAnalyticsView from "./youtube-analytics-view";
@@ -46,7 +47,7 @@ function Logo(){return <a href="/dashboard" className="flex items-center gap-2" 
 export default function DashboardLayout({user}:{user:any}){
  const [tab,setTab]=useState<Tab>("home");
  const [researchSub,setResearchSub]=useState<"keywords"|"ideas">("keywords");
- const [adminSub,setAdminSub]=useState<"analytics"|"subscribers"|"usage"|"cancellations"|"affiliates"|"emails">("analytics");
+ const [adminSub,setAdminSub]=useState<"analytics"|"subscribers"|"usage"|"cancellations"|"affiliates"|"emails"|"feedback">("analytics");
  const [mobileOpen,setMobileOpen]=useState(false);
  const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
  const [toolsOpen,setToolsOpen]=useState(false);
@@ -222,7 +223,7 @@ export default function DashboardLayout({user}:{user:any}){
   ["achievements",Trophy,"Conquistas"],["affiliate",Users,t.affiliate],["account",Settings,"Conta e assinatura"],["support",LifeBuoy,t.support],
  ];
  // Owner: atalhos diretos para cada módulo de monitoramento.
- const ownerItems:[string,any,string][]=[["analytics",Activity,"Analytics"],["subscribers",Users,"Assinantes"],["usage",TrendingUp,"Uso (free)"],["cancellations",X,"Cancelamentos"],["emails",Mail,"E-mails"],["affiliates",ShieldCheck,"Afiliados (admin)"]];
+ const ownerItems:[string,any,string][]=[["analytics",Activity,"Analytics"],["subscribers",Users,"Assinantes"],["usage",TrendingUp,"Uso (free)"],["cancellations",X,"Cancelamentos"],["feedback",MessageSquare,"Feedback"],["emails",Mail,"E-mails"],["affiliates",ShieldCheck,"Afiliados (admin)"]];
  const ownerButton=([sub,Icon,label]:[string,any,string])=><button key={sub} title={label} aria-label={label} onClick={()=>selectTab(`admin:${sub}`)} aria-current={tab==="admin"&&adminSub===sub?"page":undefined} className={`tx-nav-item is-small ${tab==="admin"&&adminSub===sub?"is-active":""}`}><span className="tx-nav-icon"><Icon size={16}/></span><span className="min-w-0 flex-1 truncate text-left">{label}</span></button>;
  const ownerSection=isOwner?<section className="tx-nav-group tx-nav-owner"><p className="tx-nav-heading">Owner <span className="tx-owner-tag">OWNER</span></p>{ownerItems.map(ownerButton)}</section>:null;
  const titles:Record<Tab,string>={home:"Início",analytics:"Analytics do YouTube",ai:"TubeX AI",research:"Pesquisar",optimize:"Otimizar",achievements:"Conquistas",affiliate:t.affiliate,account:"Conta e assinatura",support:t.support,admin:"Admin"};
@@ -241,7 +242,7 @@ export default function DashboardLayout({user}:{user:any}){
   if(base==="creator"||sub==="ideas")setResearchSub("ideas");else if(base==="workspace"||sub==="keywords")setResearchSub("keywords");
   const adminMap:Record<string,any>={analytics:"analytics",behavior:"subscribers",usage:"usage",cancellations:"cancellations",emails:"emails",admin:"affiliates"};
   if(next==="admin"&&base!=="admin")setAdminSub(adminMap[base]||"analytics");
-  if(base==="admin"&&["analytics","subscribers","usage","cancellations","affiliates","emails"].includes(sub))setAdminSub(sub as any);
+  if(base==="admin"&&["analytics","subscribers","usage","cancellations","affiliates","emails","feedback"].includes(sub))setAdminSub(sub as any);
   setTab(next);setMobileOpen(false);
   try{document.querySelector(".tx-dashboard-content")?.scrollTo({top:0,behavior:"smooth"})}catch{}
   const moduleByTab:Record<string,string>={home:"dashboard",analytics:"youtube_analytics",ai:"ai",research:"seo_explorer",optimize:"intelligence_center",achievements:"achievements",affiliate:"affiliate",account:"account",support:"support"};
@@ -251,6 +252,7 @@ export default function DashboardLayout({user}:{user:any}){
  const planLabel=isOwner?"OWNER":!planReady?"…":String(userData?.plan||"free").toUpperCase();
  return <div className={`tx-saas-shell ${sidebarCollapsed?"is-sidebar-collapsed":""} ${tab === "ai" ? "tx-shell-ai" : "tx-shell-page"} bg-[var(--tx-bg)] text-[var(--tx-text)]`}>
   <WelcomeSplash name={displayName} userId={String(user?.id||"")}/>
+  <SiteFeedback plan={isOwner?"owner":plan}/>
   <AIChatSpotlight tab={tab} userId={String(user?.id||"")} onOpen={()=>selectTab("ai")}/>
   <aside className={`tx-sidebar fixed inset-y-0 left-0 z-50 hidden w-[248px] border-r border-[var(--tx-border)] p-4 lg:flex lg:flex-col ${sidebarCollapsed?"is-collapsed":""}`}>
    <div className="tx-sidebar-brand flex items-center justify-between gap-3"><Logo/><button type="button" onClick={()=>setSidebarCollapsed(value=>{try{localStorage.setItem("tubex-sidebar-collapsed",value?"0":"1")}catch{}return !value})} className="tx-sidebar-toggle" aria-label={sidebarCollapsed?"Expandir menu lateral":"Recolher menu lateral"} title={sidebarCollapsed?"Expandir menu":"Recolher menu"}>{sidebarCollapsed?<ChevronRight size={17}/>:<ChevronLeft size={17}/>}</button></div>
