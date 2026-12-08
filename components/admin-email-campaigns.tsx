@@ -17,17 +17,19 @@ export default function AdminEmailCampaigns() {
   const [minDays, setMinDays] = useState(0);
   const [audience, setAudience] = useState<"all" | "paid" | "free">("all");
   const [testing, setTesting] = useState(false);
+  const [campaignType, setCampaignType] = useState<"marketing" | "feedback">("marketing");
   function applyReviewTemplate() {
     setSubject("30 segundos para ajudar o TubeX? 🙏");
     setContent(`Aqui é o Gabriel, criador do TubeX. Você já está usando a extensão há alguns dias e eu queria muito saber o que está achando.\n\nSe o TubeX está te ajudando com seus vídeos, uma avaliação na Chrome Web Store faz uma diferença enorme para outros criadores nos encontrarem:\n\n👉 Avaliar o TubeX: ${REVIEW_URL}\n\nE se alguma coisa não estiver legal, responda este e-mail. Eu leio todos pessoalmente e uso para decidir as próximas melhorias.\n\nObrigado por fazer parte disso!\nGabriel, TubeX`);
     setMinDays(7);
+    setCampaignType("feedback");
   }
   async function sendTest() {
     setTesting(true); setMessage("");
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error("Sessão expirada.");
-      const response = await fetch("/api/admin/email-campaigns", { method: "POST", headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" }, body: JSON.stringify({ subject, content, test: true }) });
+      const response = await fetch("/api/admin/email-campaigns", { method: "POST", headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" }, body: JSON.stringify({ subject, content, test: true, type: campaignType }) });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Falha no teste.");
       setMessage(payload.sent ? "Teste enviado só para o seu e-mail. Confira a caixa de entrada e o spam." : "O teste não foi enviado. Veja os envios recentes.");
@@ -38,19 +40,19 @@ export default function AdminEmailCampaigns() {
   async function load() {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session?.access_token) return;
-    const response = await fetch(`/api/admin/email-campaigns?minDays=${minDays}&audience=${audience}`, { headers: { Authorization: `Bearer ${session.access_token}` }, cache: "no-store" });
+    const response = await fetch(`/api/admin/email-campaigns?minDays=${minDays}&audience=${audience}&type=${campaignType}`, { headers: { Authorization: `Bearer ${session.access_token}` }, cache: "no-store" });
     const payload = await response.json();
     if (response.ok) setData(payload); else setMessage(payload.error || "Não foi possível carregar a lista.");
   }
-  useEffect(() => { void load(); }, [minDays, audience]);
+  useEffect(() => { void load(); }, [minDays, audience, campaignType]);
   async function send(event: FormEvent) {
     event.preventDefault();
-    if (!window.confirm(`Enviar este e-mail para ${data?.recipients || 0} contas com e-mail habilitado?`)) return;
+    if (!window.confirm(campaignType === "feedback" ? `Enviar este pedido de opinião para ${data?.recipients || 0} usuários? Quem se descadastrou fica de fora.` : `Enviar este e-mail para ${data?.recipients || 0} contas com e-mail habilitado?`)) return;
     setBusy(true); setMessage("");
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error("Sessão expirada.");
-      const response = await fetch("/api/admin/email-campaigns", { method: "POST", headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" }, body: JSON.stringify({ subject, content, minDays, audience }) });
+      const response = await fetch("/api/admin/email-campaigns", { method: "POST", headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" }, body: JSON.stringify({ subject, content, minDays, audience, type: campaignType }) });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Falha no envio.");
       setMessage(`Envio concluído: ${payload.sent} enviados e ${payload.failed} falharam.`);
@@ -76,11 +78,13 @@ export default function AdminEmailCampaigns() {
       <div className="mt-4 rounded-xl bg-[var(--tx-surface-2)] p-3 text-sm"><Mail className="mr-2 inline" size={16}/><b>{data?.recipients ?? "—"}</b> destinatários habilitados · {data?.emailReady ? "Resend configurado" : "Faltam RESEND_API_KEY ou RESEND_FROM_EMAIL"}</div>
     </section>
     <section className="tx-surface rounded-2xl p-5"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-black">Nova campanha</h2><button type="button" onClick={applyReviewTemplate} className="tx-btn tx-btn-secondary">Usar modelo: pedir avaliação na loja</button></div>
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs"><span className="text-[var(--tx-muted)]">Enviar para:</span>
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs"><span className="text-[var(--tx-muted)]">Tipo:</span>
+        <select value={campaignType} onChange={e=>setCampaignType(e.target.value as any)} className="rounded-lg border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-2"><option value="marketing">Novidades e ofertas (só quem aceitou)</option><option value="feedback">Pedido de opinião / avaliação (todos, menos descadastrados)</option></select>
+        <span className="text-[var(--tx-muted)]">Enviar para:</span>
         <select value={audience} onChange={e=>setAudience(e.target.value as any)} className="rounded-lg border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-2"><option value="all">Todos os planos</option><option value="paid">Só pagantes</option><option value="free">Só Free</option></select>
         <select value={minDays} onChange={e=>setMinDays(Number(e.target.value))} className="rounded-lg border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-2"><option value={0}>Qualquer tempo de uso</option><option value={7}>Usa há 7+ dias</option><option value={14}>Usa há 14+ dias</option><option value={30}>Usa há 30+ dias</option><option value={60}>Usa há 60+ dias</option></select>
         <span className="font-bold">{data?.filterError ? data.filterError : `${data?.recipients ?? "—"} destinatários`}</span></div>
-      <form onSubmit={send} className="mt-4 space-y-3"><input value={subject} onChange={e=>setSubject(e.target.value)} maxLength={160} placeholder="Assunto do e-mail" className="w-full rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-3 text-sm"/><textarea value={content} onChange={e=>setContent(e.target.value)} maxLength={12000} rows={8} placeholder="Escreva o anúncio ou a novidade. Texto simples; as quebras de linha serão preservadas." className="w-full rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-3 text-sm"/><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-[11px] text-[var(--tx-muted)]">O e-mail já começa com “Olá, nome!”. Links https:// viram clicáveis. Só recebe quem ativou novidades por e-mail.</p><div className="flex flex-wrap gap-2"><button type="button" onClick={()=>void sendTest()} disabled={testing||busy||!data?.emailReady||subject.trim().length<3||content.trim().length<5} className="tx-btn tx-btn-secondary">{testing?"Enviando…":"Enviar teste para mim"}</button><button disabled={busy||!data?.emailReady||!!data?.filterError||!data?.recipients||subject.trim().length<3||content.trim().length<5} className="tx-btn tx-btn-primary"><Send size={14}/>{busy?"Enviando…":`Enviar para ${data?.recipients||0}`}</button></div></div></form>{message&&<p className="mt-3 rounded-xl bg-[var(--tx-surface-2)] p-3 text-xs">{message}</p>}</section>
+      <form onSubmit={send} className="mt-4 space-y-3"><input value={subject} onChange={e=>setSubject(e.target.value)} maxLength={160} placeholder="Assunto do e-mail" className="w-full rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-3 text-sm"/><textarea value={content} onChange={e=>setContent(e.target.value)} maxLength={12000} rows={8} placeholder="Escreva o anúncio ou a novidade. Texto simples; as quebras de linha serão preservadas." className="w-full rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-3 text-sm"/><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-[11px] text-[var(--tx-muted)]">O e-mail já começa com “Olá, nome!”. Links https:// viram clicáveis. {campaignType === "feedback" ? "Pedido de opinião: vai para todos os usuários, com link para descadastrar. Use só para pedir opinião ou avaliação, nunca para ofertas." : "Novidades e ofertas: só recebe quem ativou novidades por e-mail."}</p><div className="flex flex-wrap gap-2"><button type="button" onClick={()=>void sendTest()} disabled={testing||busy||!data?.emailReady||subject.trim().length<3||content.trim().length<5} className="tx-btn tx-btn-secondary">{testing?"Enviando…":"Enviar teste para mim"}</button><button disabled={busy||!data?.emailReady||!!data?.filterError||!data?.recipients||subject.trim().length<3||content.trim().length<5} className="tx-btn tx-btn-primary"><Send size={14}/>{busy?"Enviando…":`Enviar para ${data?.recipients||0}`}</button></div></div></form>{message&&<p className="mt-3 rounded-xl bg-[var(--tx-surface-2)] p-3 text-xs">{message}</p>}</section>
     <section className="tx-surface rounded-2xl p-5"><div className="flex flex-wrap items-center justify-between gap-4"><div><p className="tx-kicker">TESTE DE ENTREGA</p><h2 className="mt-1 flex items-center gap-2 text-lg font-black"><Trophy size={18} className="text-[var(--tx-accent)]"/> E-mail de conquista</h2><p className="mt-1 max-w-2xl text-xs leading-5 text-[var(--tx-muted)]">Envia uma demonstração apenas para o e-mail da sua conta Owner. Usa sua conquista mais recente ou uma conquista ativa de exemplo. Os avisos reais são enviados a cada usuário quando desbloqueia uma conquista, respeitando as preferências de e-mail dele.</p></div><button type="button" onClick={() => void testAchievementEmail()} disabled={testingAchievement||!data?.emailReady} className="tx-btn tx-btn-primary"><CheckCircle2 size={14} className={testingAchievement?"animate-pulse":""}/>{testingAchievement?"Enviando teste…":"Enviar teste para mim"}</button></div>{testMessage&&<p className="mt-3 rounded-xl bg-[var(--tx-surface-2)] p-3 text-xs">{testMessage}</p>}</section>
     <section className="tx-surface rounded-2xl p-5"><h2 className="text-lg font-black">Envios recentes</h2><div className="mt-3 max-h-80 overflow-auto">{data?.recent.length?<table className="w-full text-left text-xs"><thead><tr className="text-[var(--tx-muted)]"><th className="py-2">Destinatário</th><th>Status</th><th>Data</th></tr></thead><tbody>{data.recent.map(row=><tr key={row.id} className="border-t border-[var(--tx-border)]"><td className="py-2">{row.email}</td><td>{row.status}{row.error?` · ${row.error}`:""}</td><td>{new Date(row.created_at).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})}</td></tr>)}</tbody></table>:<p className="py-4 text-xs text-[var(--tx-muted)]">Nenhuma campanha enviada.</p>}</div></section>
   </div>;
