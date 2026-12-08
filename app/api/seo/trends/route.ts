@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { recordSiteToolUse } from "@/lib/tubex-server-analytics";
 import { callTubeXBackend, getAuthenticatedPlan, getAuthenticatedUser, getTrendSeries } from "@/lib/tubex-backend";
 
 export const runtime = "nodejs";
@@ -22,6 +23,7 @@ export async function POST(request: Request) {
     const range = (["7d", "30d", "12m"].includes(body?.range) ? body.range : "30d") as "7d" | "30d" | "12m";
     const property = body?.property === "google" ? "google" : "youtube";
     if (!keyword) return NextResponse.json({ error: "Palavra-chave obrigatória." }, { status: 400 });
+    recordSiteToolUse(request, user.id, "seo_trends", { plan, variant: property });
 
     const result = await callTubeXBackend("/trends", {
       keyword,

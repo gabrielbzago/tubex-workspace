@@ -198,6 +198,8 @@ function moduleLabel(value: string) {
     keyword_explorer: "Keyword Explorer", analytics: "Analytics", ai: "Inteligência Artificial", ai_chat: "TubeX AI Chat",
     video_editor: "Editor de vídeo", title_ai: "Gerador de títulos", thumbnail_ai: "Gerador de thumbnails",
     tags_editor: "Editor de tags", description_ai: "Gerador de descrição",
+    seo_keyword: "Pesquisa de palavra-chave", seo_tags: "Gerador de tags", seo_ideas: "Ideias de vídeo",
+    seo_trends: "Google Trends", creator_outliers: "Vídeos fora da curva (Outliers)",
   };
   return labels[value] || value.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
@@ -207,6 +209,7 @@ function eventLabel(name: string) {
     checkout_started: "Checkout iniciado", checkout_start: "Checkout iniciado",
     subscription_created: "Assinatura criada", subscription_canceled: "Assinatura cancelada",
     payment_failed: "Pagamento recusado", quota_limit_reached: "Limite atingido",
+    tool_used: "Ferramenta usada",
   };
   return labels[name] || name.replace(/[_-]+/g, " ");
 }
@@ -216,6 +219,32 @@ function eventSurface(event: any): "Site" | "Extensão" | "Origem desconhecida" 
   if (/web|site|dashboard/.test(source) || str(event?.install_id).startsWith("web-")) return "Site";
   return event?.install_id ? "Extensão" : "Origem desconhecida";
 }
+
+/**
+ * [uso do site 2026-12-08] Pedidos de IA feitos NO SITE (Chat e Thumbnail), com ferramenta e
+ * créditos. A IA da extensão não passa por aqui: ela conta em tubex_usage_daily (backend).
+ * Sem a tabela, devolve vazio e o painel segue funcionando.
+ */
+async function fetchSiteAiLog() {
+  const since = new Date(Date.now() - 180 * DAY).toISOString();
+  const { rows, error } = await fetchAllPages(
+    (from, to) => (supabaseAdmin as any).from("tubex_ai_chat_log").select("user_id,email,kind,action,mode,ok,credits,created_at")
+      .gte("created_at", since).order("created_at", { ascending: false }).range(from, to),
+    { maxRows: 20_000, timeBudgetMs: 8_000 },
+  );
+  if (error) console.warn("[admin behavior] tubex_ai_chat_log parcial:", error);
+  return rows || [];
+}
+const SITE_AI_LABELS: Record<string, string> = {
+  thumbnail: "Thumbnail com IA", chat: "Conversa no TubeX AI", title: "Títulos", titles: "Títulos", description: "Descrição",
+  script: "Roteiro", ideas: "Ideias", tags: "Tags", seo: "SEO", analysis: "Análise do canal", analytics: "Análise do canal",
+};
+const siteAiLabel = (row: any) => {
+  if (str(row.kind) === "thumbnail") return "Thumbnail com IA";
+  const action = str(row.action || row.mode).toLowerCase();
+  return `TubeX AI${action ? ` · ${SITE_AI_LABELS[action] || action.replace(/[_-]+/g, " ")}` : ""}`;
+};
+const EXT_AI_LABELS: Record<string, string> = { ai: "IA de texto (títulos, descrição, roteiro…)", image: "Imagens / thumbnails" };
 
 async function buildReport(request: Request) {
   const owner = await getOwner(request);
@@ -228,7 +257,7 @@ async function buildReport(request: Request) {
   const cutoff7 = now - 7 * DAY;
 
   // A base é reconstruída a partir de users + Auth. Não depende de eventos recentes.
-  const [userRows, authUsers, eventResult, installations, referrals, sales, aiCreditRows, cancellationRows, stripeSubs, uninstallRows] = await Promise.all([
+  const [userRows, authUsers, eventResult, installations, referrals, sales, aiCreditRows, cancellationRows, stripeSubs, uninstallRows, siteAiRows, extUsageRows] = await Promise.all([
     fetchAll("users", "*"),
     fetchAuthUsers(),
     fetchRecentEvents(),
@@ -239,6 +268,8 @@ async function buildReport(request: Request) {
     fetchAll("cancellation_requests", "id,user_id,account_email,stripe_subscription_id,reason,feedback,improvement,status,created_at,completed_at,period_end"),
     fetchStripeSubscriptions(),
     fetchUninstalls().catch(() => [] as any[]),
+    fetchSiteAiLog().catch(() => [] as any[]),
+    fetchAll("tubex_usage_daily", "user_email,feature,day,count,updated_at").catch(() => [] as any[]),
   ]);
   const stripeById = new Map(stripeSubs.map((s) => [s.id, s]));
   const stripeByCustomer = new Map<string, StripeSubLite[]>();
@@ -328,6 +359,22 @@ async function buildReport(request: Request) {
       (props.email && emailToKey.get(emailKey(props.email))) ||
       (String(event.install_id || "").startsWith("web-") && idToKey.get(String(event.install_id).slice(4)));
     if (key) buckets.get(key)?.events.push(event);
+  }
+
+  // [uso do site 2026-12-08] IA do site (por conta) e IA da extensão (por e-mail, contagem diária).
+  const siteAiByKey = new Map<string, any[]>();
+  for (const row of siteAiRows as any[]) {
+    const key = (row.user_id && idToKey.get(String(row.user_id))) || (row.email && emailToKey.get(emailKey(row.email)));
+    if (!key) continue;
+    if (!siteAiByKey.has(key)) siteAiByKey.set(key, []);
+    siteAiByKey.get(key)!.push(row);
+  }
+  const extUsageByKey = new Map<string, any[]>();
+  for (const row of extUsageRows as any[]) {
+    const key = row.user_email && emailToKey.get(emailKey(row.user_email));
+    if (!key || !Number(row.count)) continue;
+    if (!extUsageByKey.has(key)) extUsageByKey.set(key, []);
+    extUsageByKey.get(key)!.push(row);
   }
 
   const accounts = [];
@@ -438,6 +485,97 @@ async function buildReport(request: Request) {
     const lastResourceAt = maxDate(...resourceEvents.map((x) => x.created_at));
     const latestResourceEvent = [...resourceEvents].sort((a, b) => ms(b.created_at) - ms(a.created_at))[0] || null;
     const lastAiAt = maxDate(...[...bucket.ids].map((id) => lastAiByUser.get(id)));
+    // [uso do site 2026-12-08] Site e extensão separados: ações, aberturas, ferramentas e IA.
+    const surfaceSummary = (surface: "Site" | "Extensão") => {
+      const own = resourceEvents.filter((e) => eventSurface(e) === surface);
+      const acts = own.filter((e) => !PASSIVE_EVENTS.has(str(e.event_name).toLowerCase()));
+      const opens = own.filter((e) => PASSIVE_EVENTS.has(str(e.event_name).toLowerCase()));
+      const tools = new Map<string, { name: string; actions: number; opens: number; actions30: number; lastAt: string | null }>();
+      for (const e of own) {
+        const key = str(e.module || e.event_name || "outro");
+        const t = tools.get(key) || { name: moduleLabel(key), actions: 0, opens: 0, actions30: 0, lastAt: null as string | null };
+        if (PASSIVE_EVENTS.has(str(e.event_name).toLowerCase())) t.opens += 1;
+        else { t.actions += 1; if (ms(e.created_at) >= cutoff30) t.actions30 += 1; }
+        t.lastAt = maxDate(t.lastAt, e.created_at);
+        tools.set(key, t);
+      }
+      const logins = loginEvents.filter((e) => eventSurface(e) === surface);
+      return {
+        actions: acts.length,
+        actions30: acts.filter((e) => ms(e.created_at) >= cutoff30).length,
+        opens: opens.length,
+        logins: logins.length,
+        lastActionAt: maxDate(...acts.map((e) => e.created_at)),
+        lastOpenAt: maxDate(...opens.map((e) => e.created_at)),
+        lastLoginAt: maxDate(...logins.map((e) => e.created_at)),
+        activeDays: new Set(own.map((e) => dayKey(e.created_at)).filter(Boolean)).size,
+        tools: [...tools.values()].sort((a, b) => (b.actions - a.actions) || (b.opens - a.opens) || (ms(b.lastAt) - ms(a.lastAt))).slice(0, 12),
+      };
+    };
+    const siteSurface = surfaceSummary("Site");
+    const extSurface = surfaceSummary("Extensão");
+    const siteAi = siteAiByKey.get(bucket.key) || [];
+    const siteAiTools = new Map<string, { name: string; requests: number; ok: number; credits: number; credits30: number; lastAt: string | null }>();
+    for (const r of siteAi) {
+      const name = siteAiLabel(r);
+      const t = siteAiTools.get(name) || { name, requests: 0, ok: 0, credits: 0, credits30: 0, lastAt: null as string | null };
+      t.requests += 1; if (r.ok) t.ok += 1;
+      const c = Number(r.credits) || 0; t.credits += c; if (ms(r.created_at) >= cutoff30) t.credits30 += c;
+      t.lastAt = maxDate(t.lastAt, r.created_at);
+      siteAiTools.set(name, t);
+    }
+    const extUsage = extUsageByKey.get(bucket.key) || [];
+    const extAiTools = new Map<string, { name: string; requests: number; requests30: number; days: number; lastDay: string | null; lastAt: string | null }>();
+    for (const r of extUsage) {
+      const feature = str(r.feature).toLowerCase() || "ai";
+      const t = extAiTools.get(feature) || { name: EXT_AI_LABELS[feature] || feature, requests: 0, requests30: 0, days: 0, lastDay: null as string | null, lastAt: null as string | null };
+      const n = Number(r.count) || 0; t.requests += n; t.days += 1;
+      if (ms(`${str(r.day)}T23:59:59-03:00`) >= cutoff30) t.requests30 += n;
+      if (!t.lastDay || str(r.day) > t.lastDay) t.lastDay = str(r.day);
+      t.lastAt = maxDate(t.lastAt, r.updated_at);
+      extAiTools.set(feature, t);
+    }
+    const siteAiList = [...siteAiTools.values()].sort((a, b) => b.requests - a.requests);
+    const extAiList = [...extAiTools.values()].sort((a, b) => b.requests - a.requests);
+    const usageBySurface = {
+      site: {
+        ...siteSurface,
+        // Login no site = login do Supabase (a extensão entra pelo Google, não por aqui).
+        lastLoginAt: maxDate(siteSurface.lastLoginAt, auth?.last_sign_in_at),
+        ai: {
+          requests: siteAi.length,
+          ok: siteAi.filter((r) => r.ok).length,
+          credits: siteAiList.reduce((n, t) => n + t.credits, 0),
+          credits30: siteAiList.reduce((n, t) => n + t.credits30, 0),
+          lastAt: maxDate(...siteAi.map((r) => r.created_at), ...[...bucket.ids].map((id) => lastAiByUser.get(id))),
+          tools: siteAiList,
+        },
+        lastAt: null as string | null,
+      },
+      extension: {
+        ...extSurface,
+        installs: bucket.installs.length,
+        lastSignalAt: maxDate(...bucket.installs.map((x) => x.last_seen)),
+        ai: {
+          requests: extAiList.reduce((n, t) => n + t.requests, 0),
+          requests30: extAiList.reduce((n, t) => n + t.requests30, 0),
+          lastDay: extAiList.map((t) => t.lastDay).filter(Boolean).sort().reverse()[0] || null,
+          lastAt: maxDate(...extAiList.map((t) => t.lastAt)),
+          tools: extAiList,
+        },
+        lastAt: null as string | null,
+      },
+      mainSurface: "none" as "site" | "extension" | "both" | "none",
+    };
+    usageBySurface.site.lastAt = maxDate(usageBySurface.site.lastActionAt, usageBySurface.site.lastOpenAt, usageBySurface.site.ai.lastAt, usageBySurface.site.lastLoginAt);
+    usageBySurface.extension.lastAt = maxDate(usageBySurface.extension.lastActionAt, usageBySurface.extension.lastOpenAt, usageBySurface.extension.ai.lastAt, usageBySurface.extension.lastLoginAt);
+    {
+      const siteScore = usageBySurface.site.actions + usageBySurface.site.ai.requests;
+      const extScore = usageBySurface.extension.actions + usageBySurface.extension.ai.requests;
+      usageBySurface.mainSurface = !siteScore && !extScore ? "none"
+        : siteScore && extScore && Math.min(siteScore, extScore) / Math.max(siteScore, extScore) >= 0.25 ? "both"
+        : siteScore > extScore ? "site" : "extension";
+    }
     const lastActionAt = maxDate(...actionEvents.map((x) => x.created_at));
     const lastOpenAt = maxDate(...openEvents.map((x) => x.created_at));
     // Última atividade da PESSOA: ação, abertura, login ou IA. A sincronização automática da
@@ -633,6 +771,7 @@ async function buildReport(request: Request) {
       lastOpenAt,
       lastPersonAt,
       usageSignal,
+      usageBySurface,
       extension: {
         state: extensionState,
         installs: bucket.installs.length,

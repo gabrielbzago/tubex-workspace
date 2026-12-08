@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { recordSiteToolUse } from "@/lib/tubex-server-analytics";
 import {
   callTubeXBackend,
   getAuthenticatedPlan,
@@ -47,6 +48,7 @@ export async function POST(request: Request) {
 
     const quota = await consumeKeywordUsage(user.id, `tags:${source}:${keyword}`, dailyLimit);
     usageReservationId = quota.usageId;
+    if (quota.allowed) recordSiteToolUse(request, user.id, "seo_tags", { plan, variant: source });
     if (!quota.allowed) {
       return NextResponse.json({
         code: "PLAN_LIMIT_REACHED",

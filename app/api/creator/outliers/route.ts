@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { recordSiteToolUse } from "@/lib/tubex-server-analytics";
 import { normalizeTubeXItems } from "@/lib/tubex-seo-engine";
 import { callTubeXBackend, getAuthenticatedPlan, getAuthenticatedUser } from "@/lib/tubex-backend";
 
@@ -22,6 +23,7 @@ export async function POST(request: Request) {
 
     const plan = await getAuthenticatedPlan(user);
     const isExpert = plan === "expert";
+    recordSiteToolUse(request, user.id, "creator_outliers", { plan });
     const isPro = isExpert || plan === "pro";
     const seeds = [...new Set([niche, `${niche} dicas`, `como ${niche}`, ...ownTitles.slice(0, 2)].map(v => v.trim()).filter(Boolean))].slice(0, isExpert ? 4 : isPro ? 3 : 2);
     const searchResults = await Promise.all(seeds.map(async keyword => {

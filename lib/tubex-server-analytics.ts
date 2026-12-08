@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { createHash, randomUUID } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
@@ -15,10 +16,23 @@ export async function recordServerProductEvent(request: Request, userId: string,
       session_id: sessionId,
       event_name: eventName,
       module,
-      properties: { source: "web_dashboard", ...extra },
+      properties: { ...extra, source: "web_dashboard" },
     });
     if (error) console.warn("[TubeX product analytics] event not recorded", eventName, error.message);
   } catch (error: any) {
     console.warn("[TubeX product analytics] event not recorded", eventName, error?.message || error);
   }
+}
+
+/**
+ * [uso do site 2026-12-08] Registra que uma ferramenta do SITE foi usada (pesquisa, tags,
+ * ideias, Trends, Outliers). Roda depois da resposta (after), então não atrasa a pessoa,
+ * e nunca derruba a rota: qualquer erro só vira aviso no log. Um insert por ação real
+ * (nada de evento por clique/tecla), dentro da regra de CPU da Vercel.
+ */
+export function recordSiteToolUse(request: Request, userId: string | null | undefined, module: string, extra: Record<string, string | number | null> = {}) {
+  if (!userId) return;
+  const run = () => recordServerProductEvent(request, String(userId), "tool_used", module, extra);
+  try { after(run); }
+  catch { void run(); /* fora do contexto de requisição: grava direto */ }
 }

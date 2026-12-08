@@ -8,6 +8,14 @@ type UsageSession = { id: string; startedAt: string; lastActivityAt: string; act
 type UsageEvent = { at: string; eventName: string; label: string; module: string; surface: string; sessionId: string | null };
 type PaymentEvent = { eventName: string; label: string; at: string; plan: string | null; source: string | null };
 type Status = "new" | "active" | "at_risk" | "inactive" | "canceled";
+// [uso do site 2026-12-08] Uso separado por origem (site x extensão), com IA por ferramenta.
+type SurfaceTool = { name: string; actions: number; opens: number; actions30: number; lastAt: string | null };
+type SurfaceBase = { actions: number; actions30: number; opens: number; logins: number; lastActionAt: string | null; lastOpenAt: string | null; lastLoginAt: string | null; activeDays: number; tools: SurfaceTool[]; lastAt: string | null };
+type UsageBySurface = {
+  site: SurfaceBase & { ai: { requests: number; ok: number; credits: number; credits30: number; lastAt: string | null; tools: { name: string; requests: number; ok: number; credits: number; credits30: number; lastAt: string | null }[] } };
+  extension: SurfaceBase & { installs: number; lastSignalAt: string | null; ai: { requests: number; requests30: number; lastDay: string | null; lastAt: string | null; tools: { name: string; requests: number; requests30: number; days: number; lastDay: string | null; lastAt: string | null }[] } };
+  mainSurface: "site" | "extension" | "both" | "none";
+};
 type Tier = "hot" | "warm" | "cold";
 type Account = {
   id: string; name: string; email: string; plan: string; billingStatus: string; status: Status; statusReasons: string[];
@@ -16,6 +24,7 @@ type Account = {
   probableLinks?: { email: string; name: string; plan: string; currentSubscriber: boolean; lastActivityAt: string | null; lastActionAt: string | null; actions30: number; extension: string; used: boolean; via: string }[];
   activityVia?: string | null;
   cancelScheduled?: boolean; cancelScheduledAt?: string | null; accessUntil?: string | null; stripeStatus?: string | null;
+  usageBySurface?: UsageBySurface;
   lastActionAt?: string | null; lastOpenAt?: string | null; usageSignal?: "action" | "open" | "login" | "sync_only" | "none"; actions30Real?: number;
   extension?: { state: "none" | "active" | "silent" | "uninstalled"; installs: number; lastSeen: string | null; silentDays: number | null; uninstalledAt: string | null; version: string | null };
   createdAt: string | null; subscribedAt: string | null; canceledAt: string | null; cancellationRequestedAt?: string | null; cancellationStatus?: string | null; cancelReason: string | null;
@@ -152,6 +161,46 @@ const SIGNAL_LABEL: Record<string, [string, string]> = {
 const EXT_LABEL: Record<string, [string, string]> = {
   active: ["Extensão instalada", "#22C55E"], silent: ["Extensão sem sinal", "#F97316"], uninstalled: ["Desinstalou", "#F43F5E"], none: ["Sem extensão", "#98a1ab"],
 };
+const MAIN_SURFACE: Record<string, [string, string]> = {
+  site: ["Usa pelo site", "#0EA5E9"], extension: ["Usa pela extensão", "#8B5CF6"], both: ["Usa site e extensão", "#14B8A6"], none: ["Sem uso", "#98a1ab"],
+};
+/** Linha curta da tabela: ações, IA e última atividade de cada lado. */
+function SurfaceMini({ row }: { row: Account }) {
+  const u = row.usageBySurface;
+  if (!u) return null;
+  const line = (label: string, color: string, actions: number, ai: number, last: string | null) =>
+    <div className="mt-1 text-[10px] text-[var(--tx-muted)]"><b style={{ color }}>{label}:</b> {n(actions)} ações · {n(ai)} IA · {last ? fmtDay(last) : "nunca"}</div>;
+  return <>{line("Site", "#0EA5E9", u.site.actions, u.site.ai.requests, u.site.lastAt)}{line("Extensão", "#8B5CF6", u.extension.actions, u.extension.ai.requests, u.extension.lastAt)}</>;
+}
+/** Detalhe: site e extensão lado a lado, com ferramentas, quantidade, última vez e IA. */
+function SurfaceDetail({ row }: { row: Account }) {
+  const u = row.usageBySurface;
+  if (!u) return null;
+  const toolList = (tools: SurfaceTool[]) => tools.length
+    ? <ul className="mt-2 space-y-1">{tools.map((t) => <li key={t.name} className="flex justify-between gap-2 text-[11px]"><span>{t.name}<span className="block text-[10px] text-[var(--tx-muted)]">{t.actions ? `${n(t.actions)} usos` : "só abriu"}{t.opens ? ` · ${n(t.opens)} aberturas` : ""} · última {fmt(t.lastAt)}</span></span><b className="tabular-nums">{n(t.actions || t.opens)}x</b></li>)}</ul>
+    : <p className="mt-2 text-[11px] text-[var(--tx-muted)]">Nenhuma ferramenta registrada.</p>;
+  const stat = (label: string, value: string) => <div className="rounded-lg bg-[var(--tx-surface-2)] p-2"><p className="text-[10px] font-bold text-[var(--tx-muted)]">{label}</p><p className="mt-0.5 text-xs font-semibold">{value}</p></div>;
+  return <>
+    <h3 className="mb-3 mt-5 text-sm font-black">Site x extensão · onde a pessoa usa</h3>
+    <div className="grid gap-3 lg:grid-cols-2">
+      <div className="rounded-xl border border-[var(--tx-border)] p-4" style={{ borderTopColor: "#0EA5E9", borderTopWidth: 3 }}>
+        <p className="text-xs font-black">Site (tubexai.com.br)</p>
+        <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">{stat("Ações", `${n(u.site.actions)} (${n(u.site.actions30)} em 30d)`)}{stat("Aberturas de tela", n(u.site.opens))}{stat("Dias ativos", n(u.site.activeDays))}{stat("Último login no site", fmt(u.site.lastLoginAt))}{stat("Última ação", fmt(u.site.lastActionAt))}{stat("Última atividade", fmt(u.site.lastAt))}</div>
+        <p className="mt-3 text-[11px] font-black">Ferramentas e telas</p>{toolList(u.site.tools)}
+        <p className="mt-3 text-[11px] font-black">IA no site · {n(u.site.ai.requests)} pedidos ({n(u.site.ai.ok)} ok) · {n(u.site.ai.credits)} créditos ({n(u.site.ai.credits30)} em 30d)</p>
+        {u.site.ai.tools.length ? <ul className="mt-2 space-y-1">{u.site.ai.tools.map((t) => <li key={t.name} className="flex justify-between gap-2 text-[11px]"><span>{t.name}<span className="block text-[10px] text-[var(--tx-muted)]">{n(t.requests)} pedidos · {n(t.credits)} créditos · última {fmt(t.lastAt)}</span></span><b className="tabular-nums">{n(t.requests)}x</b></li>)}</ul> : <p className="mt-2 text-[11px] text-[var(--tx-muted)]">{u.site.ai.lastAt ? `Usou créditos de IA (último em ${fmt(u.site.ai.lastAt)}), mas sem detalhe por ferramenta.` : "Nenhum uso de IA no site."}</p>}
+      </div>
+      <div className="rounded-xl border border-[var(--tx-border)] p-4" style={{ borderTopColor: "#8B5CF6", borderTopWidth: 3 }}>
+        <p className="text-xs font-black">Extensão do Chrome</p>
+        <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">{stat("Ações", `${n(u.extension.actions)} (${n(u.extension.actions30)} em 30d)`)}{stat("Aberturas de módulo", n(u.extension.opens))}{stat("Dias ativos", n(u.extension.activeDays))}{stat("Instalações", `${n(u.extension.installs)}${row.extension?.state === "uninstalled" ? " · desinstalada" : ""}`)}{stat("Última ação", fmt(u.extension.lastActionAt))}{stat("Último sinal automático", fmt(u.extension.lastSignalAt))}</div>
+        <p className="mt-3 text-[11px] font-black">Ferramentas e módulos</p>{toolList(u.extension.tools)}
+        <p className="mt-3 text-[11px] font-black">IA na extensão · {n(u.extension.ai.requests)} pedidos ({n(u.extension.ai.requests30)} em 30d){u.extension.ai.lastDay ? ` · último dia ${u.extension.ai.lastDay.split("-").reverse().join("/")}` : ""}</p>
+        {u.extension.ai.tools.length ? <ul className="mt-2 space-y-1">{u.extension.ai.tools.map((t) => <li key={t.name} className="flex justify-between gap-2 text-[11px]"><span>{t.name}<span className="block text-[10px] text-[var(--tx-muted)]">{n(t.requests)} pedidos em {n(t.days)} dias · última {t.lastAt ? fmt(t.lastAt) : t.lastDay || "—"}</span></span><b className="tabular-nums">{n(t.requests)}x</b></li>)}</ul> : <p className="mt-2 text-[11px] text-[var(--tx-muted)]">Nenhum uso de IA na extensão registrado.</p>}
+        <p className="mt-2 text-[10px] text-[var(--tx-muted)]">A IA da extensão é contada por dia e por tipo (texto ou imagem), sem créditos.</p>
+      </div>
+    </div>
+  </>;
+}
 function SignalTags({ row }: { row: Account }) {
   const sig = row.usageSignal ? SIGNAL_LABEL[row.usageSignal] : null;
   const ext = row.extension ? EXT_LABEL[row.extension.state] : null;
@@ -159,6 +208,7 @@ function SignalTags({ row }: { row: Account }) {
   const tag = (label: string, color: string, title?: string) => <span title={title} className="inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ background: `color-mix(in srgb, ${color} 14%, transparent)`, color }}><span className="h-1.5 w-1.5 rounded-full" style={{ background: color }}/>{label}</span>;
   return <div className="mt-1.5 flex flex-wrap gap-1">
     {sig && tag(sig[0], sig[1], "Últimos 7 dias. Ação real = pesquisa, análise, IA ou clique. Sincronização automática da extensão não conta.")}
+    {row.usageBySurface && row.usageBySurface.mainSurface !== "none" && tag(MAIN_SURFACE[row.usageBySurface.mainSurface][0], MAIN_SURFACE[row.usageBySurface.mainSurface][1], "Onde a pessoa mais usa o TubeX: ações e pedidos de IA no site x na extensão (180 dias).")}
     {ext && row.extension!.state !== "none" && tag(row.extension!.state === "uninstalled" && row.extension!.uninstalledAt ? `Desinstalou ${fmtDay(row.extension!.uninstalledAt)}` : row.extension!.state === "silent" ? `Extensão sem sinal há ${row.extension!.silentDays}d` : ext[0], ext[1])}
   </div>;
 }
@@ -260,6 +310,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
       else if (filter.startsWith("plan:")) ok = row.currentSubscriber && row.plan.toUpperCase() === filter.slice(5);
       else if (filter.startsWith("reason:")) ok = row.status === "canceled" && ((row.cancelLabel || "Motivo não informado") === filter.slice(7) || (filter.slice(7) === "Outros" && !stats.reasonSlices.slice(0, 5).some(([label]) => label === (row.cancelLabel || "Motivo não informado"))));
       else if (filter === "quota") ok = row.quotaHits30 > 0;
+      else if (filter.startsWith("surface:")) ok = row.usageBySurface?.mainSurface === filter.slice(8);
       else if (filter !== "all") ok = row.status === filter;
       const text = `${row.name} ${row.email} ${(row.emails || []).map((e) => e.email).join(" ")} ${(row.probableLinks || []).map((e) => e.email).join(" ")} ${row.plan}`.toLowerCase();
       return ok && (!query || text.includes(query.toLowerCase()));
@@ -272,7 +323,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
   const limitHitters = [...stats.quota30].sort((a, b) => b.quotaHits30 - a.quotaHits30).slice(0, 6);
   const recentSubs = accounts.filter((row) => row.currentSubscriber).sort((a, b) => (Date.parse(b.subscribedAt || "") || 0) - (Date.parse(a.subscribedAt || "") || 0)).slice(0, 6);
   const recentCancels = accounts.filter((row) => row.status === "canceled").sort((a, b) => (Date.parse(b.canceledAt || "") || 0) - (Date.parse(a.canceledAt || "") || 0)).slice(0, 6);
-  const filterLabel = filter === "all" ? null : filter.startsWith("tier:") ? `Probabilidade: ${TIER[filter.slice(5) as Tier]?.label}` : filter.startsWith("plan:") ? `Plano ${filter.slice(5)}` : filter.startsWith("reason:") ? `Motivo: ${filter.slice(7)}` : filter === "quota" ? "Bateram o limite (30 dias)" : STATUS[filter as Status]?.label;
+  const filterLabel = filter === "all" ? null : filter.startsWith("tier:") ? `Probabilidade: ${TIER[filter.slice(5) as Tier]?.label}` : filter.startsWith("plan:") ? `Plano ${filter.slice(5)}` : filter.startsWith("reason:") ? `Motivo: ${filter.slice(7)}` : filter.startsWith("surface:") ? MAIN_SURFACE[filter.slice(8)]?.[0] : filter === "quota" ? "Bateram o limite (30 dias)" : STATUS[filter as Status]?.label;
 
   return <div className="space-y-5">
     <header className="flex flex-wrap items-end justify-between gap-3">
@@ -395,6 +446,9 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
             {!isFree && <select aria-label="Filtrar por plano" value={filter.startsWith("plan:") ? filter.slice(5) : "all"} onChange={(event) => applyFilter(event.target.value === "all" ? "all" : `plan:${event.target.value}`)} className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-xs">
               <option value="all">Todos os planos</option>{[...stats.planCounts.keys()].sort().map((plan) => <option key={plan} value={plan}>{plan}</option>)}
             </select>}
+            <select aria-label="Filtrar por origem de uso" value={filter.startsWith("surface:") ? filter : "all"} onChange={(event) => applyFilter(event.target.value)} className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-xs">
+              <option value="all">Site e extensão</option><option value="surface:site">Usa pelo site</option><option value="surface:extension">Usa pela extensão</option><option value="surface:both">Usa os dois</option><option value="surface:none">Sem uso</option>
+            </select>
             <select aria-label="Filtrar por status" value={filter.includes(":") || filter === "quota" ? "all" : filter} onChange={(event) => applyFilter(event.target.value)} className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface)] px-3 py-2 text-xs">
               <option value="all">Todos os status</option>{(Object.keys(STATUS) as Status[]).map((key) => <option key={key} value={key}>{key === "canceled" && isFree ? "Ex-assinante" : STATUS[key].label}</option>)}
             </select>
@@ -409,7 +463,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
             <td className="px-3 py-3">{isFree ? <TierPill tier={row.propensityTier} score={row.propensity}/> : <><b>{row.isOwner ? "OWNER" : row.plan.toUpperCase()}</b><div className="mt-1 text-[10px] text-[var(--tx-muted)]">{row.isOwner ? "Conta administrativa" : row.billingStatus}</div></>}</td>
             <td className="px-3 py-3 tabular-nums">{row.quotaHits30 ? <b>{n(row.quotaHits30)}x</b> : <span className="text-[var(--tx-muted)]">—</span>}{row.quotaHits > row.quotaHits30 ? <div className="mt-1 text-[10px] text-[var(--tx-muted)]">{n(row.quotaHits)}x no total</div> : null}</td>
             <td className="whitespace-nowrap px-3 py-3"><span className={row.lastActivityAt ? "font-semibold" : "text-[var(--tx-muted)]"}>{elapsed(row.hoursSinceActivity, row.daysSinceActivity)}</span><div className="mt-1 text-[10px] font-medium text-[var(--tx-muted)]">{row.lastActivityAt ? fmt(row.lastActivityAt) : "Data/hora não registrada"}</div><div className="mt-1 text-[10px] text-[var(--tx-muted)]">{row.lastResource || "—"}</div></td>
-            <td className="px-3 py-3"><b className="tabular-nums">{n(row.activeDays30)} dias</b><div className="mt-1 text-[10px] text-[var(--tx-muted)]">{n(row.actions30)} ações · {n(row.searchCount)} pesquisas no total</div></td>
+            <td className="px-3 py-3"><b className="tabular-nums">{n(row.activeDays30)} dias</b><div className="mt-1 text-[10px] text-[var(--tx-muted)]">{n(row.actions30)} ações · {n(row.searchCount)} pesquisas no total</div><SurfaceMini row={row}/></td>
             <td className="px-3 py-3 text-[10px]">{isFree ? <span className="text-[var(--tx-muted)]">{n(row.upgradeClicks)} cliques em assinar · {n(row.checkoutStarts)} checkouts</span> : row.status === "canceled" ? <span><b>{row.cancelLabel || "Motivo não informado"}</b><div className="text-[var(--tx-muted)]">cancelou {fmtDay(row.canceledAt)}</div></span> : <span className="text-[var(--tx-muted)]">{row.subscribedAt ? <>desde <b className="text-[var(--tx-text)]">{fmtDay(row.subscribedAt)}</b></> : "data não registrada"}{row.paymentFailures ? ` · ${row.paymentFailures} falha(s) de pagamento` : ""}{row.cancelScheduled && <span className="mt-1 block font-bold text-orange-500">Cancelamento agendado{row.accessUntil ? ` · acesso até ${fmtDay(row.accessUntil)}` : ""}</span>}</span>}</td>
           </tr>)}</tbody>
         </table></div> : <p className="rounded-xl bg-[var(--tx-surface-2)] p-5 text-sm text-[var(--tx-muted)]">{accounts.length ? "Nenhuma conta corresponde aos filtros." : isFree ? "Ainda não há contas sem assinatura identificadas." : "Ainda não há contas assinantes identificadas."}</p>}
@@ -433,6 +487,7 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
       <h3 className="mb-3 mt-6 text-sm font-black">Jornada de assinatura e pagamentos</h3>
       <div className="mb-3 grid gap-2 sm:grid-cols-4">{[["Limites atingidos", selected.quotaHits], ["Cliques para assinar", selected.upgradeClicks], ["Checkouts iniciados", selected.checkoutStarts], ["Falhas de pagamento", selected.paymentFailures]].map(([title, value]) => <div key={title} className="rounded-xl bg-[var(--tx-surface-2)] p-3"><p className="text-[10px] font-bold text-[var(--tx-muted)]">{title}</p><p className="mt-1 text-xl font-black tabular-nums">{n(value as number)}</p></div>)}</div>
       {selected.paymentJourney.length ? <div className="max-h-[320px] space-y-2 overflow-auto">{selected.paymentJourney.map((event, index) => <div key={`${event.eventName}:${event.at}:${index}`} className="rounded-xl border border-[var(--tx-border)] p-3"><p className="text-xs font-bold">{event.label}{event.plan ? ` · ${event.plan}` : ""}</p><p className="mt-1 text-[10px] text-[var(--tx-muted)]">{fmt(event.at)}{event.source ? ` · ${event.source}` : ""}</p></div>)}</div> : <p className="text-xs text-[var(--tx-muted)]">Nenhum evento de plano, limite ou checkout registrado para esta conta.</p>}
+      <SurfaceDetail row={selected}/>
       <h3 className="mb-3 mt-5 text-sm font-black">Recursos usados · por módulo e origem</h3>{selected.modules.length ? <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{selected.modules.map((module) => <div key={module.key} className="flex items-center justify-between gap-3 rounded-xl border border-[var(--tx-border)] p-3"><span className="text-xs font-semibold">{module.name}<span className="mt-1 block text-[10px] font-normal text-[var(--tx-muted)]"><Clock3 className="mr-1 inline" size={11}/>Último uso {fmt(module.lastUsedAt)}</span><span className="mt-1 block text-[10px] font-normal text-[var(--tx-muted)]">Site {n(module.siteCount)}x · Extensão {n(module.extensionCount)}x{module.unknownSourceCount ? ` · Origem desconhecida ${n(module.unknownSourceCount)}x` : ""}</span></span><span className="rounded-full bg-[var(--tx-surface-2)] px-2.5 py-1 text-xs font-black tabular-nums">{n(module.count)}x</span></div>)}</div> : <p className="text-xs text-[var(--tx-muted)]">Nenhum recurso foi associado a esta conta.</p>}
       <h3 className="mb-3 mt-6 text-sm font-black">Atividade por sessão</h3>{selected.sessions.length ? <div className="max-h-[360px] space-y-2 overflow-auto">{selected.sessions.map((session) => <div key={session.id} className="rounded-xl border border-[var(--tx-border)] p-3"><div className="flex flex-wrap items-center justify-between gap-2"><div className="text-xs font-bold">Sessão<span className="ml-2 font-normal text-[var(--tx-muted)]">{fmt(session.startedAt)} até {fmt(session.lastActivityAt)}</span></div><span className="rounded-full bg-[var(--tx-surface-2)] px-2.5 py-1 text-[10px] font-bold">{n(session.actions)} ações</span></div><div className="mt-2 flex flex-wrap gap-1.5">{session.modules.map((module) => <span key={module.name} className="rounded-full bg-[var(--tx-surface-2)] px-2.5 py-1 text-[10px]">{module.name} · {n(module.count)}x</span>)}</div></div>)}</div> : <p className="text-xs text-[var(--tx-muted)]">Sem dias com uso registrado.</p>}
       <h3 className="mb-3 mt-6 text-sm font-black">Registro detalhado · data, horário e origem</h3>{selected.usageTimeline.length ? <div className="max-h-[440px] overflow-auto rounded-xl border border-[var(--tx-border)]"><div className="grid grid-cols-[minmax(130px,180px)_minmax(120px,1fr)_minmax(100px,150px)_minmax(120px,1fr)] gap-3 border-b border-[var(--tx-border)] bg-[var(--tx-surface-2)] px-3 py-2 text-[10px] font-black uppercase tracking-wide text-[var(--tx-muted)]"><span>Data e hora</span><span>Módulo</span><span>Origem</span><span>Evento</span></div>{selected.usageTimeline.map((event, index) => <div key={`${event.at}:${event.eventName}:${index}`} className="grid grid-cols-[minmax(130px,180px)_minmax(120px,1fr)_minmax(100px,150px)_minmax(120px,1fr)] gap-3 border-b border-[var(--tx-border)] px-3 py-2.5 text-[11px] last:border-0"><span className="text-[var(--tx-muted)]">{fmt(event.at)}</span><b>{event.module}</b><span>{event.surface}</span><span>{event.label}</span></div>)}</div> : <p className="text-xs text-[var(--tx-muted)]">Nenhum evento detalhado foi gravado para esta conta. A lista começa a preencher conforme a telemetria registra o uso.</p>}

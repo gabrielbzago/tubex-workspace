@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { recordSiteToolUse } from "@/lib/tubex-server-analytics";
 import { callTubeXBackend, getAuthenticatedUser } from "@/lib/tubex-backend";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,6 +16,7 @@ export async function POST(request: Request) {
     })) : [];
     const trends = Array.isArray(body?.trends) ? body.trends.slice(0, 10) : [];
     if (niche.length < 2) return NextResponse.json({ error: "Informe ou detecte o nicho do canal." }, { status: 400 });
+    recordSiteToolUse(request, user.id, "seo_ideas");
     const prompt = `Você é estrategista de crescimento no YouTube e analista editorial. Gere 8 ideias de vídeos para o nicho: ${niche}.\n\nCONTEXTO REAL DO CANAL (últimos vídeos):\n${videos.map((v: any) => `- ${v.title} | ${v.views} visualizações | ${v.publishedAt}`).join("\n") || "Ainda não há vídeos disponíveis."}\n\nSINAIS RECENTES DE BUSCA/TRENDS DO YOUTUBE (índice Google Trends 0–100, quando disponível):\n${trends.map((v: any) => `- ${String(v.keyword || "")} | média ${v.average ?? "sem série"}/100 | variação ${v.change ?? "n/d"}`).join("\n") || "Sem série Trends disponível; não invente tendências."}\n\nREGRAS: produza 8 pautas realmente distintas, não repita os títulos recentes; priorize sinais de tendência comprovados e dores do público do nicho; não afirme que algo está em alta sem sinal Trends/autocomplete; títulos em português com promessa clara e bom potencial de CTR, sem clickbait enganoso. Retorne somente JSON válido como array de objetos {"title":"...","angle":"...","trendEvidence":"..."}. Cada title com até 14 palavras. Se os dados recentes forem insuficientes, sinalize isso em trendEvidence.`;
     const ai = await callTubeXBackend("/ai", {
       tipo: "ideas",

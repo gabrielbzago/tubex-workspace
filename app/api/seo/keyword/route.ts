@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { recordSiteToolUse } from "@/lib/tubex-server-analytics";
 import { buildTubeXKeywordAnalysis } from "@/lib/tubex-seo-engine";
 import { SEO_DAILY_LIMITS, seoLimitMessage } from "@/lib/tubex-plan";
 import { callTubeXBackend, getAuthenticatedPlan, getAuthenticatedUser, consumeKeywordUsage, releaseKeywordUsage } from "@/lib/tubex-backend";
@@ -26,6 +27,7 @@ export async function POST(request: Request) {
     // Atomic daily quota check (São Paulo timezone) before spending backend resources.
     const quota = await consumeKeywordUsage(user.id, keyword, dailyLimit);
     usageReservationId = quota.usageId;
+    if (quota.allowed) recordSiteToolUse(request, user.id, "seo_keyword", { plan });
     if (!quota.allowed) {
       return NextResponse.json({
         code: "PLAN_LIMIT_REACHED",
