@@ -21,6 +21,7 @@ import OptimizeView from "./optimize-view";
 import ResearchView from "./research-view";
 import AdminHub from "./admin-hub";
 import SiteFeedback from "./site-feedback";
+import MarketingOptIn from "./marketing-optin";
 import WelcomeSplash from "./welcome-splash";
 import AIChatSpotlight from "./ai-chat-spotlight";
 import YouTubeAnalyticsView from "./youtube-analytics-view";
@@ -253,6 +254,7 @@ export default function DashboardLayout({user}:{user:any}){
  return <div className={`tx-saas-shell ${sidebarCollapsed?"is-sidebar-collapsed":""} ${tab === "ai" ? "tx-shell-ai" : "tx-shell-page"} bg-[var(--tx-bg)] text-[var(--tx-text)]`}>
   <WelcomeSplash name={displayName} userId={String(user?.id||"")}/>
   <SiteFeedback plan={isOwner?"owner":plan}/>
+  <MarketingOptIn userId={String(user?.id||"")}/>
   <AIChatSpotlight tab={tab} userId={String(user?.id||"")} onOpen={()=>selectTab("ai")}/>
   <aside className={`tx-sidebar fixed inset-y-0 left-0 z-50 hidden w-[248px] border-r border-[var(--tx-border)] p-4 lg:flex lg:flex-col ${sidebarCollapsed?"is-collapsed":""}`}>
    <div className="tx-sidebar-brand flex items-center justify-between gap-3"><Logo/><button type="button" onClick={()=>setSidebarCollapsed(value=>{try{localStorage.setItem("tubex-sidebar-collapsed",value?"0":"1")}catch{}return !value})} className="tx-sidebar-toggle" aria-label={sidebarCollapsed?"Expandir menu lateral":"Recolher menu lateral"} title={sidebarCollapsed?"Expandir menu":"Recolher menu"}>{sidebarCollapsed?<ChevronRight size={17}/>:<ChevronLeft size={17}/>}</button></div>

@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
 import { achievementEmailAttachments, buildAchievementEmail } from "@/lib/achievement-email";
 import { getResendFromEmail } from "@/lib/resend-config";
+import { getMarketingConsent, setMarketingConsent } from "@/lib/tubex-marketing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -96,6 +97,9 @@ export async function GET(request: Request) {
     current_value: metrics ? Number(metrics[item.metric as keyof typeof metrics] || 0) : 0,
   }));
 
+  // Aceite de novidades sincronizado com a extensão (mesmo e-mail).
+  let syncedMarketing = (preferencesResult.data as any)?.marketing_enabled === true;
+  try { const c = await getMarketingConsent({ email: String(user.email || ""), userId: user.id }); if (c !== null) syncedMarketing = c; } catch {}
   return NextResponse.json({
     success: true,
     profile: metrics,
@@ -103,7 +107,7 @@ export async function GET(request: Request) {
     achievements,
     history: historyResult.data || [],
     goals: goalsResult.data || [],
-    preferences: preferencesResult.data || { email_enabled: true, weekly_digest_enabled: true, important_email_enabled: true, marketing_enabled: false },
+    preferences: { ...(preferencesResult.data || { email_enabled: true, weekly_digest_enabled: true, important_email_enabled: true, marketing_enabled: false }), marketing_enabled: syncedMarketing },
     points: unlocked.reduce((sum: number, item: any) => sum + Number((catalogResult.data || []).find((a: any) => a.code === item.achievement_code)?.points || 0), 0),
   });
 }
@@ -113,6 +117,19 @@ export async function POST(request: Request) {
   if (!user) return jsonError("unauthorized", 401);
 
   const body = await request.json().catch(() => ({}));
+  // [08/12/2026] Caixa "Quero receber dicas e novidades" do primeiro login:
+  // mexe só em marketing_enabled e preserva as outras preferências.
+  if (body.action === "set_marketing") {
+    const result = await setMarketingConsent({ email: String(user.email || ""), userId: user.id, enabled: body.marketing_enabled === true, source: "site_first_login" });
+    if (!result.ok) return jsonError("preferences_save_failed", 500);
+    return NextResponse.json({ success: true });
+  }
+  if (body.action === "marketing_status") {
+    let status: boolean | null = null;
+    try { status = await getMarketingConsent({ email: String(user.email || ""), userId: user.id }); } catch {}
+    return NextResponse.json({ success: true, marketing_enabled: status });
+  }
+
   if (body.action === "save_preferences") {
     const preferences = {
       user_id: user.id,
@@ -124,6 +141,8 @@ export async function POST(request: Request) {
     };
     const { error } = await supabaseAdmin.from("achievement_preferences").upsert(preferences, { onConflict: "user_id" });
     if (error) return jsonError(`preferences_save_failed: ${error.message}`, 500);
+    // Mantém a extensão em sincronia com a chave de Conquistas > Notificações.
+    try { await supabaseAdmin.from("tubex_marketing_consent").upsert({ email: String(user.email || "").trim().toLowerCase(), marketing_enabled: preferences.marketing_enabled, source: "site_settings", updated_at: preferences.updated_at }, { onConflict: "email" }); } catch {}
     return NextResponse.json({ success: true });
   }
 

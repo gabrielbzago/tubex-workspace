@@ -40,7 +40,9 @@ export async function POST(request: Request) {
     if (error) return NextResponse.json({ error: "Não foi possível atualizar sua preferência." }, { status: 500 });
     return new NextResponse("Pronto. Você não vai mais receber pedidos de opinião do TubeX.", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
   }
-  const { error } = await supabaseAdmin.from("achievement_preferences").update({ marketing_enabled: false, updated_at: new Date().toISOString() }).eq("user_id", identity.userId);
+  const { error } = identity.userId ? await supabaseAdmin.from("achievement_preferences").update({ marketing_enabled: false, updated_at: new Date().toISOString() }).eq("user_id", identity.userId) : { error: null };
+  // Também na tabela comum site + extensão (08/12/2026).
+  try { await supabaseAdmin.from("tubex_marketing_consent").upsert({ email: String(identity.email).trim().toLowerCase(), marketing_enabled: false, source: "unsubscribe", updated_at: new Date().toISOString() }, { onConflict: "email" }); } catch {}
   if (error) return NextResponse.json({ error: "Não foi possível atualizar sua preferência." }, { status: 500 });
   return new NextResponse("Você foi removido da lista de novidades e ofertas do TubeX.", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }

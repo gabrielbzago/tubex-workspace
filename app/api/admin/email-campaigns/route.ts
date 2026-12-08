@@ -4,6 +4,7 @@ import { isTubeXOwner } from "@/lib/tubex-owner";
 import { fetchAllPages } from "@/lib/tubex-paged";
 import { createHmac } from "node:crypto";
 import { getResendFromEmail } from "@/lib/resend-config";
+import { consentMap } from "@/lib/tubex-marketing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -98,9 +99,21 @@ async function recipients() {
     fetchAllPages((from, to) => supabaseAdmin.from("achievement_preferences").select("user_id,email_enabled,marketing_enabled").range(from, to)),
   ]);
   const optedIn = new Map((prefsResult.rows || []).map((row: any) => [String(row.user_id), row.marketing_enabled === true]));
-  return auth.rows.filter((user: any) => user.email && optedIn.get(String(user.id)) === true)
+  // [08/12/2026] Aceite sincronizado site + extensão (tubex_marketing_consent, por
+  // e-mail): quando existe resposta lá, ela vale. Se a tabela ainda não existir,
+  // segue só com o aceite do site (comportamento antigo).
+  let consent = new Map<string, boolean>();
+  try { consent = await consentMap(); } catch (e: any) { console.warn("[TubeX campaigns] consent:", e?.message || e); }
+  const accepted = (email: string, userId: string) => consent.has(email) ? consent.get(email) === true : optedIn.get(userId) === true;
+  const list = auth.rows.filter((user: any) => user.email && accepted(String(user.email).trim().toLowerCase(), String(user.id)))
     .map((user: any) => ({ id: String(user.id), email: String(user.email).trim().toLowerCase(), name: String(user.user_metadata?.full_name || user.user_metadata?.name || user.email.split("@")[0]), createdAt: Date.parse(user.created_at) }))
     .filter((user: any, index: number, all: any[]) => all.findIndex((candidate) => candidate.email === user.email) === index);
+  // Quem aceitou só pela extensão (sem conta no site).
+  const known = new Set(list.map((r: any) => r.email));
+  for (const [email, ok] of consent) {
+    if (ok && !known.has(email) && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { list.push({ id: "", email, name: email.split("@")[0], createdAt: NaN }); known.add(email); }
+  }
+  return list;
 }
 
 export async function GET(request: Request) {
