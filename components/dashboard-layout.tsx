@@ -26,6 +26,7 @@ import WelcomeSplash from "./welcome-splash";
 import AIChatSpotlight from "./ai-chat-spotlight";
 import YouTubeAnalyticsView from "./youtube-analytics-view";
 import ChannelSwitcher from "./channel-switcher";
+import { InstallAppButton, AUTO_EVENT } from "./pwa-install";
 import { CHANNEL_EVENT } from "@/lib/tubex-google-token-client";
 import { translateUiText, type TubeXLang } from "@/lib/ui-i18n";
 import { recordWebProductEvent } from "@/lib/tubex-client-analytics";
@@ -62,6 +63,8 @@ export default function DashboardLayout({user}:{user:any}){
  const [lang,setLang]=useState<Lang>("pt-br"),[openLang,setOpenLang]=useState(false),[userData,setUserData]=useState<any>(null);
  const t=i18n[lang];
  useEffect(()=>{try{setSidebarCollapsed(localStorage.getItem("tubex-sidebar-collapsed")==="1")}catch{}},[]);
+ // [PWA 2026-12-08] No celular, convida a instalar o app depois de um tempo de uso (pwa-install.tsx decide se mostra).
+ useEffect(()=>{window.dispatchEvent(new Event(AUTO_EVENT))},[]);
  // [owner 2026-12-04] Menu/telas de Owner só com o "sim" do servidor (/api/account/owner-status ->
  // isTubeXOwner). Nada vindo do navegador (e-mail, plano/role da tabela users, env pública) libera.
  // As rotas de admin também exigem isTubeXOwner no servidor.
@@ -265,6 +268,7 @@ export default function DashboardLayout({user}:{user:any}){
    </nav>
    <div className="tx-sidebar-bottom mt-auto space-y-2">
     {planReady&&!["expert","owner"].includes(plan)&&<button onClick={()=>selectTab("account")} className="tx-upgrade-card"><Sparkles size={15}/><span><b>Seja Expert</b><small>Análises ilimitadas e IA avançada</small></span></button>}
+    <InstallAppButton className="tx-pwa-side" label="Instalar app TubeX"/>
     <a href="https://chromewebstore.google.com/detail/tubex-seo-analyzer-for-yo/lgddmmhnmkmkfhaodogcoecdecegemgk" target="_blank" rel="noreferrer" title="Extensão TubeX — Use dentro do YouTube" className="tx-extension-link"><span className="tx-extension-icon"><Puzzle size={15}/></span><span className="min-w-0 flex-1"><b>Extensão TubeX</b><small>Use dentro do YouTube</small></span><ExternalLink size={13}/></a>
     <div className="tx-sidebar-account"><div className="tx-sidebar-user" title={`${displayName} · Plano ${planLabel}`}><div className="tx-sidebar-avatar">{displayName.slice(0,1).toUpperCase()}</div><div className="min-w-0 flex-1"><p className="truncate text-[13px] font-bold">{displayName}</p><p className="truncate text-[11px] text-[var(--tx-muted)]">Plano {planLabel}</p></div></div><button onClick={logout} title="Sair da conta" aria-label="Sair da conta" className="tx-logout-wide"><LogOut size={16}/><span>Sair da conta</span></button></div>
    </div>
@@ -281,7 +285,7 @@ export default function DashboardLayout({user}:{user:any}){
      </div>
     </div>
    </header>
-   {mobileOpen&&<><button className="tx-mobile-scrim lg:hidden" aria-label="Fechar menu" onClick={()=>setMobileOpen(false)}/><div className="tx-mobile-menu lg:hidden"><nav className="grid gap-1">{mainItems.map(([id,Icon,label,hint])=>navButton(id,Icon,label,hint))}<p className="tx-nav-heading mt-3">Mais</p><div className="grid grid-cols-2 gap-1">{secondaryItems.map(([id,Icon,label])=>navButton(id,Icon,label,undefined,true))}</div>{ownerSection}<button onClick={logout} className="tx-logout-link tx-logout-strong mt-3"><LogOut size={17}/>Sair da conta</button></nav></div></>}
+   {mobileOpen&&<><button className="tx-mobile-scrim lg:hidden" aria-label="Fechar menu" onClick={()=>setMobileOpen(false)}/><div className="tx-mobile-menu lg:hidden"><nav className="grid gap-1">{mainItems.map(([id,Icon,label,hint])=>navButton(id,Icon,label,hint))}<p className="tx-nav-heading mt-3">Mais</p><div className="grid grid-cols-2 gap-1">{secondaryItems.map(([id,Icon,label])=>navButton(id,Icon,label,undefined,true))}</div>{ownerSection}<InstallAppButton className="tx-pwa-menu mt-3" label="Instalar o app TubeX"/><button onClick={logout} className="tx-logout-link tx-logout-strong mt-3"><LogOut size={17}/>Sair da conta</button></nav></div></>}
    <div key={`${tab}:${channelKey}`} className={`tx-dashboard-content tx-page-enter mx-auto w-full min-w-0 px-3 sm:px-5 lg:px-7 ${tab === "ai" ? "is-ai" : "is-page"}`}>
     {tab==="home"&&<ChannelHome achievementSummary={achievementSummary} displayName={displayName}/>}
     {tab==="analytics"&&<YouTubeAnalyticsView/>}
@@ -295,7 +299,7 @@ export default function DashboardLayout({user}:{user:any}){
     {tab==="support"&&<Support t={t}/>}
    </div>
   </main>
-  <nav className="tx-bottom-nav lg:hidden" aria-label="Navegação rápida">{mainItems.map(([id,Icon,label])=><button key={id} data-tx-ai-target={id==="ai"?"":undefined} onClick={()=>selectTab(id)} className={tab===id?"is-active":""} aria-current={tab===id?"page":undefined}><Icon size={19}/><span>{label}</span></button>)}</nav>
+  <nav className="tx-bottom-nav lg:hidden" aria-label="Navegação rápida" style={{"--tx-bn-count":mainItems.length,"--tx-bn-index":Math.max(0,mainItems.findIndex(([id])=>id===tab))} as any}><span className={`tx-bn-indicator ${mainItems.some(([id])=>id===tab)?"":"is-hidden"}`} aria-hidden="true"/>{mainItems.map(([id,Icon,label])=><button key={id} data-tx-ai-target={id==="ai"?"":undefined} onClick={()=>{if(id===tab){try{document.querySelector(".tx-dashboard-content")?.scrollTo({top:0,behavior:"smooth"})}catch{}}else selectTab(id)}} className={`${tab===id?"is-active":""} ${id==="ai"?"is-ai":""}`} aria-current={tab===id?"page":undefined}><span className="tx-bn-icon"><Icon size={20}/></span><span className="tx-bn-label">{label}</span></button>)}</nav>
  </div>
 }
 

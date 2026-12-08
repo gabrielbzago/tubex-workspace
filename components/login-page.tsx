@@ -1,9 +1,10 @@
 "use client";
-import { useEffect,useState,FormEvent } from "react";
-import { ArrowRight,CheckCircle2,Eye,EyeOff,Lock,Mail,Loader2,Sparkles,BarChart3,Search,Users,ChevronDown } from "lucide-react";
+import { useEffect,useRef,useState,FormEvent } from "react";
+import { ArrowRight,CheckCircle2,Eye,EyeOff,Lock,Mail,Loader2,Sparkles,BarChart3,Search,Users,ChevronDown,ShieldCheck,TrendingUp,Gauge,Smartphone } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import ThemeToggle from "./theme-toggle";
 import LandingPreview from "./landing-preview";
+import { InstallAppButton } from "./pwa-install";
 import { recordWebLogin } from "@/lib/tubex-client-analytics";
 
 type Lang="pt-br"|"pt-pt"|"es"|"en";
@@ -21,6 +22,14 @@ const copy={
 } as const;
 
 function Logo(){return <a href="/" className="flex shrink-0 items-center" aria-label="TubeX"><img src="/logo.png" alt="TubeX" className="h-8 w-auto max-w-[150px] object-contain object-left sm:h-9"/></a>}
+function GoogleG({size=18}:{size?:number}){return <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>}
+/** [mobile 2026-12-08] O que a pessoa vê depois de conectar o canal (vitrine de profundidade). */
+const depth=[
+ {i:TrendingUp,k:"VISÃO GERAL",t:"Inscritos, views e o próximo marco",d:"Acompanhe o crescimento do canal e quanto falta para o próximo marco.",v:"+18%"},
+ {i:BarChart3,k:"CADA VÍDEO",t:"Quem puxou e quem ficou abaixo da média",d:"Compare cada vídeo com a média do canal e descubra o que repetir.",v:"2,4×"},
+ {i:Gauge,k:"YOUTUBE ANALYTICS",t:"CTR, retenção e público",d:"Os números do YouTube Studio explicados em linguagem simples.",v:"7,8%"},
+ {i:Sparkles,k:"TUBEX AI",t:"Um copiloto que conhece seu canal",d:"Peça títulos, roteiros, ideias e diagnósticos com os seus dados.",v:"IA"},
+];
 function Headline({text}:{text:string}){const i=text.indexOf(". ");if(i<0)return <>{text}</>;return <>{text.slice(0,i+1)} <span className="tx-gold">{text.slice(i+2)}</span></>}
 
 export default function LoginPage(){
@@ -36,6 +45,15 @@ export default function LoginPage(){
   setAffiliateRef(ref);
 },[]);
  const t=copy[lang];
+ // Barra fixa no celular: aparece depois do topo e some quando o cartão de login está na tela.
+ const heroRef=useRef<HTMLDivElement|null>(null),loginRef=useRef<HTMLDivElement|null>(null);
+ const [pastHero,setPastHero]=useState(false),[loginVisible,setLoginVisible]=useState(false);
+ useEffect(()=>{
+  if(typeof IntersectionObserver==="undefined")return;
+  const io=new IntersectionObserver(entries=>entries.forEach(e=>{if(e.target===heroRef.current)setPastHero(!e.isIntersecting);if(e.target===loginRef.current)setLoginVisible(e.isIntersecting)}),{threshold:0});
+  if(heroRef.current)io.observe(heroRef.current);if(loginRef.current)io.observe(loginRef.current);
+  return()=>io.disconnect();
+ },[]);
  function checkoutUrl(base:string){
    if(!affiliateRef) return base;
    return `${base}${base.includes("?")?"&":"?"}client_reference_id=${encodeURIComponent(affiliateRef)}`;
@@ -58,10 +76,15 @@ export default function LoginPage(){
     <div className="tx-eyebrow"><Sparkles size={13}/>{t.badge}</div>
     <h1 className="tx-landing-title mt-6 max-w-3xl text-[40px] font-extrabold leading-[1.04] sm:text-6xl"><Headline text={t.title}/></h1>
     <p className="mt-6 max-w-2xl text-base leading-7 text-[var(--tx-muted)]">{t.sub}</p>
+    <div ref={heroRef} className="tx-m-hero lg:hidden">
+     <button type="button" disabled={googleLoading} onClick={google} className="tx-m-google">{googleLoading?<Loader2 className="animate-spin" size={18}/>:<span className="tx-m-g"><GoogleG/></span>}<span>Conectar meu canal com Google</span><ArrowRight size={17}/></button>
+     <p className="tx-m-trust"><ShieldCheck size={13}/> Grátis · leva 10 segundos · só leitura do canal</p>
+     <InstallAppButton className="tx-m-install" label="Instalar o app TubeX no celular"/>
+    </div>
     <div className="mt-8 grid gap-3">{[t.p1,t.p2,t.p3].map(x=><div key={x} className="flex items-center gap-3 text-sm font-semibold"><span className="grid h-7 w-7 place-items-center rounded-full border border-[var(--tx-border)] bg-[var(--tx-green-soft)] text-[var(--tx-green)]"><CheckCircle2 size={15}/></span>{x}</div>)}</div>
     <div className="mt-9 flex flex-wrap gap-3"><a href="#planos" className="tx-btn tx-btn-primary">{t.free}<ArrowRight size={15}/></a><a href="#recursos" className="tx-btn tx-btn-secondary">Explore TubeX</a></div>
    </div>
-   <div id="login" className="tx-login-card tx-surface scroll-mt-24">
+   <div id="login" ref={loginRef} className="tx-login-card tx-surface scroll-mt-24">
     <div className="flex items-start justify-between"><div><p className="tx-kicker">TUBEX ACCOUNT</p><h2 className="mt-2 text-2xl font-black">{t.welcome}</h2><p className="mt-1 text-sm text-[var(--tx-muted)]">{t.access}</p></div><Lock size={18} className="text-[var(--tx-accent)]"/></div>
     {message&&<div className="tx-success">{message}</div>}{error&&<div className="tx-error">{error}</div>}
     <form onSubmit={login} className="mt-6 grid gap-4">
@@ -75,6 +98,11 @@ export default function LoginPage(){
     <p className="mt-5 text-center text-xs text-[var(--tx-muted)]">{t.noAccount} <a href="/signup" className="font-bold text-[var(--tx-accent)]">{t.create}</a></p>
    </div>
   </section>
+  <section className="tx-depth py-14 lg:py-20"><div className="mx-auto w-[min(1180px,calc(100%-28px))]">
+   <div className="max-w-2xl"><p className="tx-kicker">DEPOIS DE CONECTAR</p><h2 className="mt-3 text-3xl font-extrabold leading-tight sm:text-4xl">Seu canal analisado em <span className="tx-gold">profundidade</span>, no PC ou no celular.</h2><p className="mt-3 text-base leading-7 text-[var(--tx-muted)]">Entre com o Google e o TubeX lê os dados do seu canal para mostrar o que está funcionando e o que fazer a seguir.</p></div>
+   <div className="tx-depth-grid mt-8">{depth.map(({i:Icon,k,t:title,d,v},idx)=><article key={k} className="tx-depth-card" style={{animationDelay:`${idx*80}ms`}}><div className="flex items-center justify-between"><span className="tx-depth-icon"><Icon size={18}/></span><b className="tx-depth-val">{v}</b></div><p className="tx-kicker mt-4">{k}</p><h3 className="mt-1.5 text-[17px] font-extrabold leading-snug">{title}</h3><p className="mt-2 text-sm leading-6 text-[var(--tx-muted)]">{d}</p></article>)}</div>
+   <div className="tx-app-banner mt-6"><span className="tx-app-banner-icon"><img src="/pwa/icon-192.png" alt="" width={52} height={52}/></span><div className="min-w-0 flex-1"><p className="tx-kicker">APP TUBEX</p><h3 className="mt-1 text-lg font-extrabold">Instale no celular como um app</h3><p className="mt-1 text-sm leading-6 text-[var(--tx-muted)]">Abre em tela cheia, direto no seu painel, sem loja de aplicativos. Funciona no Android e no iPhone.</p></div><div className="tx-app-banner-cta"><InstallAppButton label="Instalar app"/><span className="tx-app-banner-hint"><Smartphone size={14}/> Abra este site no celular para instalar</span></div></div>
+  </div></section>
   <section className="tx-landing-eco py-16 lg:py-20"><div className="mx-auto grid w-[min(1180px,calc(100%-28px))] items-center gap-10 lg:grid-cols-[.8fr_1.2fr]">
    <div><div className="flex items-center justify-between gap-3"><p className="tx-kicker">CONHEÇA O ECOSSISTEMA TUBEX</p><span className="tx-status-pill"><i/>PLATAFORMA</span></div><h2 className="mt-4 text-3xl font-extrabold leading-tight sm:text-4xl">Tudo o que importa para entender o <span className="tx-gold">desempenho</span> do seu conteúdo.</h2><p className="mt-4 text-base leading-7 text-[var(--tx-muted)]">Pesquise oportunidades, avalie referências e acompanhe indicadores em uma experiência integrada ao seu fluxo de trabalho no YouTube.</p><div className="mt-7 flex flex-wrap gap-3"><a href="https://chromewebstore.google.com/detail/tubex-seo-analyzer-for-yo/lgddmmhnmkmkfhaodogcoecdecegemgk" target="_blank" rel="noreferrer" className="tx-btn tx-btn-primary">Instalar extensão<ArrowRight size={15}/></a><a href="#planos" className="tx-btn tx-btn-gold">Ver planos</a></div></div>
    <LandingPreview/>
@@ -87,6 +115,10 @@ export default function LoginPage(){
    <div className="tx-plan tx-plan-pop"><span className="tx-pop">{t.popular}</span><p className="tx-kicker">{t.expert}</p><h3 className="mt-2 text-3xl font-black">R$49,90 <small className="text-sm font-semibold text-[var(--tx-muted)]">{t.month}</small></h3><ul className="mt-6 grid gap-3 text-sm"><li>✓ SEO ilimitado</li><li>✓ Keyword Explorer</li><li>✓ IA avançada</li><li>✓ Acesso antecipado</li><li>✓ Afiliados</li></ul><div className="tx-annual">R$499,00 {t.annual}<span>{t.annualSave}</span></div><a href={checkoutUrl("https://tubex-backend.vercel.app/api/checkout?plan=expert")} target="_blank" rel="noreferrer" className="tx-btn tx-btn-gold mt-4 w-full justify-center">{t.expertBuy}</a><a href={checkoutUrl("https://tubex-backend.vercel.app/api/checkout?plan=expert&cycle=annual")} target="_blank" rel="noreferrer" className="tx-btn tx-btn-secondary mt-2 w-full justify-center">Expert {t.annual}</a></div>
   </div></div></section>
   <section id="faq" className="border-t border-[var(--tx-border)] bg-[var(--tx-surface)] py-20"><div className="mx-auto w-[min(850px,calc(100%-28px))]"><p className="tx-kicker">{t.faq}</p><div className="mt-6 grid gap-3">{[[t.q1,t.a1],[t.q2,t.a2],[t.q3,t.a3]].map(([q,a])=><details key={q} className="tx-faq"><summary>{q}</summary><p>{a}</p></details>)}</div></div></section>
-  <footer className="border-t border-[var(--tx-border)] py-7 text-center text-xs text-[var(--tx-muted)]">{t.footer} · <a href="/privacy">Privacidade</a> · <a href="/terms">Termos</a></footer>
+  <footer className="border-t border-[var(--tx-border)] py-7 pb-24 text-center text-xs text-[var(--tx-muted)] lg:pb-7">{t.footer} · <a href="/privacy">Privacidade</a> · <a href="/terms">Termos</a></footer>
+  <div className={`tx-m-sticky lg:hidden ${pastHero&&!loginVisible?"is-on":""}`} aria-hidden={!(pastHero&&!loginVisible)}>
+   <button type="button" tabIndex={pastHero&&!loginVisible?0:-1} disabled={googleLoading} onClick={google} className="tx-m-google is-compact">{googleLoading?<Loader2 className="animate-spin" size={17}/>:<span className="tx-m-g"><GoogleG size={16}/></span>}<span>Entrar com Google</span></button>
+   <a href="#login" tabIndex={pastHero&&!loginVisible?0:-1} className="tx-m-sticky-alt">E-mail</a>
+  </div>
  </main>
 }

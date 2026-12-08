@@ -1,6 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
-import { ArrowUpRight, ArrowDownRight, Sparkles, Search, Trophy, RefreshCw, MonitorPlay as Youtube, Lightbulb, Clock3, TrendingUp, PlayCircle, ChevronRight, Loader2 } from "lucide-react";
+import { ArrowUpRight, ArrowDownRight, Sparkles, Search, Trophy, RefreshCw, MonitorPlay as Youtube, Lightbulb, Clock3, TrendingUp, PlayCircle, ChevronRight, Loader2, BarChart3, Gauge, ShieldCheck } from "lucide-react";
 import { useChannelData, connectYouTube, baselineFor, nextMilestone, compact, ago, type YTVideo } from "@/lib/tubex-youtube";
 
 const nf = (v: number) => new Intl.NumberFormat("pt-BR").format(Math.round(v || 0));
@@ -39,7 +39,7 @@ function PerformanceChart({ videos }: { videos: YTVideo[] }) {
   return (
     <div>
       <div className="mb-2 flex min-h-[22px] flex-wrap items-center justify-between gap-2 text-[13px]">
-        {cur ? <span className="truncate"><b>{cur.title}</b> · {nf(cur.views)} views · {ago(cur.publishedAt)}</span> : <span className="text-[var(--tx-muted)]">Passe o mouse nas barras para ver cada vídeo</span>}
+        {cur ? <span className="truncate"><b>{cur.title}</b> · {nf(cur.views)} views · {ago(cur.publishedAt)}</span> : <span className="text-[var(--tx-muted)]">Toque ou passe o mouse nas barras para ver cada vídeo</span>}
         <span className="flex items-center gap-1.5 text-[var(--tx-muted)]"><i className="inline-block h-0.5 w-4 bg-[var(--tx-accent)]" />média {compact(avg)}</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="tx-home-chart block h-auto w-full" onMouseLeave={() => setHover(null)} role="img" aria-label="Views dos últimos vídeos">
@@ -122,7 +122,14 @@ export default function ChannelHome({ achievementSummary, displayName }: { achie
             <p className="tx-kicker">Primeiro passo</p>
             <h2 className="mt-2 text-2xl font-extrabold">Conecte seu canal do <span className="tx-gold">YouTube</span></h2>
             <p className="mt-2 text-[15px] leading-7 text-[var(--tx-muted)]">Com o canal conectado, o Início mostra suas métricas, o desempenho de cada vídeo e sugestões do que fazer a seguir. Entre com o Google no TubeX uma vez; depois o acesso é renovado sozinho.</p>
-            <button onClick={connect} disabled={connecting} className="tx-btn tx-btn-primary mt-5">{connecting ? <Loader2 size={16} className="animate-spin" /> : <Youtube size={16} />} Entrar com Google</button>
+            <ul className="tx-connect-list">
+              <li><TrendingUp size={15} /> Inscritos, views e o próximo marco do canal</li>
+              <li><BarChart3 size={15} /> Cada vídeo comparado com a sua média</li>
+              <li><Gauge size={15} /> CTR, retenção e público do YouTube Analytics</li>
+              <li><Sparkles size={15} /> TubeX AI com os dados do seu canal</li>
+            </ul>
+            <button onClick={connect} disabled={connecting} className="tx-btn tx-btn-primary mt-5 w-full sm:w-auto">{connecting ? <Loader2 size={16} className="animate-spin" /> : <Youtube size={16} />} Entrar com Google</button>
+            <p className="mt-3 flex items-center gap-1.5 text-[12.5px] text-[var(--tx-muted)]"><ShieldCheck size={13} /> Login seguro do Google. O TubeX só age no seu canal quando você pede.</p>
           </div>
         </section>
       )}
@@ -132,6 +139,15 @@ export default function ChannelHome({ achievementSummary, displayName }: { achie
           <MilestoneCard label="Inscritos" value={subs} spark={subsSpark} />
           <MilestoneCard label="Visualizações" value={views} spark={viewsSpark} />
         </div>
+      )}
+
+      {(channel || profile) && (
+        <nav className="tx-home-dive" aria-label="Explorar o canal">
+          <button onClick={() => go("analytics")}><span><Gauge size={16} /></span><b>CTR e retenção</b><small>Analytics</small></button>
+          <button onClick={() => askAI(`Faça um diagnóstico completo do meu canal${name ? ` "${name}"` : ""}: o que está funcionando, o que está travando o crescimento e 3 ações para esta semana.`)}><span><Sparkles size={16} /></span><b>Diagnóstico com IA</b><small>TubeX AI</small></button>
+          <button onClick={() => go("research:ideas")}><span><Lightbulb size={16} /></span><b>Ideias de vídeo</b><small>Pesquisar</small></button>
+          <button onClick={() => go("optimize")}><span><TrendingUp size={16} /></span><b>Melhorar vídeos</b><small>Otimizar</small></button>
+        </nav>
       )}
 
       {error && !error.needsGoogle && <div className="rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-4 text-sm">{error.message} <button onClick={reload} className="ml-2 font-bold text-[var(--tx-blue)]">Tentar de novo</button></div>}
@@ -147,7 +163,7 @@ export default function ChannelHome({ achievementSummary, displayName }: { achie
               <a href={`https://www.youtube.com/watch?v=${latest.id}`} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border border-[var(--tx-border)]"><img src={latest.thumbnail} alt="" className="aspect-video w-full object-cover" /></a>
               <div className="min-w-0">
                 <p className="line-clamp-2 text-[15px] font-semibold leading-snug">{latest.title}</p>
-                <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                <div className="tx-grid-3 mt-3 grid grid-cols-3 gap-2 text-center">
                   <div className="tx-home-stat"><span>Views</span><b>{compact(latest.views)}</b></div>
                   <div className="tx-home-stat"><span>Curtidas</span><b>{compact(latest.likes)}</b></div>
                   <div className="tx-home-stat"><span>vs. média</span><b className={ratio === null ? "" : ratio >= 1 ? "text-[var(--tx-green)]" : "text-[var(--tx-red)]"}>{ratio === null ? "—" : `${ratio.toFixed(1).replace(".", ",")}x`}</b></div>

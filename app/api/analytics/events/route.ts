@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createHash } from "crypto";
+import { createHash, createHmac, timingSafeEqual } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS, GET",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, x-tubex-principal-pass",
   "Access-Control-Max-Age": "86400",
   "Cache-Control": "no-store"
 };
@@ -45,7 +45,8 @@ function cleanText(v: unknown, max=80) {
 
 type VerifiedGoogleProfile = {
   sub: string;
-  email: string;
+  /** E-mail para ligar a instalação à conta: o da conta principal (passe) ou o do Google. Pode faltar. */
+  email: string | null;
   name: string | null;
   picture: string | null;
 };
@@ -89,10 +90,14 @@ async function resolveIdentityUncached(bearer: string): Promise<Identity> {
     });
     if (!r.ok) return { userId: null, google: null };
     const profile = await r.json();
-    if (!profile?.sub || !profile?.email || profile.email_verified !== true) {
-      return { userId: null, google: null };
-    }
-    const email = String(profile.email).trim().toLowerCase();
+    // [fix telemetria 2026-12-08] Antes exigia e-mail verificado. Canal de marca (conta de
+    // marca do YouTube) vem do Google sem e-mail ou com e-mail técnico não verificado
+    // (@pages.plusgoogle.com): todos os eventos da extensão de quem usa canal de marca levavam 401
+    // e nunca era gravado (0 ações no admin, desinstalação sem registro). O token continua
+    // conferido no Google (sub); o e-mail só serve para ligar a instalação à conta.
+    if (!profile?.sub) return { userId: null, google: null };
+    const rawEmail = typeof profile.email === "string" ? profile.email.trim().toLowerCase() : "";
+    const email = rawEmail && (profile.email_verified === true || /@pages\.plusgoogle\.com$/.test(rawEmail)) ? rawEmail : null;
     return {
       // Extension identities are Google-verified and linked by install_id/email
       // in admin analytics. Do not copy a public.users ID into an auth.users FK:
@@ -108,6 +113,27 @@ async function resolveIdentityUncached(bearer: string): Promise<Identity> {
   } catch {
     return { userId: null, google: null };
   }
+}
+
+// Passe da conta principal (mesmo formato do backend da extensão, _auth.js): o canal de marca
+// manda x-tubex-principal-pass e a instalação fica ligada ao e-mail principal (o do plano).
+// Passe inválido/vencido é ignorado (fail-open: o evento é gravado do mesmo jeito).
+const PASS_PREFIX = "tubex-ext-principal:";
+function readPrincipalPass(request: Request): string | null {
+  try {
+    const raw = String(request.headers.get("x-tubex-principal-pass") || "").trim();
+    const secret = String(process.env.TUBEX_LINK_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || "");
+    if (!raw || !secret) return null;
+    const [payload, sig] = raw.split(".");
+    if (!payload || !sig) return null;
+    const expected = createHmac("sha256", secret).update(PASS_PREFIX + payload).digest("base64url");
+    const a = Buffer.from(expected), b = Buffer.from(sig);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    const e = String(data?.e || "").trim().toLowerCase();
+    if (!e || /@pages\.plusgoogle\.com$/.test(e) || !(Number(data?.x) > Date.now())) return null;
+    return e;
+  } catch { return null; }
 }
 
 export async function POST(request: Request) {
@@ -176,7 +202,10 @@ export async function POST(request: Request) {
 
     // Persist only Google identities verified server-side. Email is stored once per
     // extension installation, not duplicated into every telemetry event.
-    if (identity.google) {
+    // E-mail da instalação: conta principal (passe) > e-mail do Google. Sem nenhum dos dois,
+    // os eventos são gravados assim mesmo, só não ficam ligados a um e-mail.
+    const installEmail = identity.google ? (readPrincipalPass(request) || identity.google.email) : null;
+    if (identity.google && installEmail) {
       const installIds = [...new Set(rows.map((row: any) => row.install_id).filter(Boolean))];
       if (installIds.length) {
         const versions = [...new Set(rows.map((row: any) => (row.properties as any)?.version).filter(Boolean))];
@@ -185,7 +214,7 @@ export async function POST(request: Request) {
           .upsert(installIds.map((installId) => ({
             install_id: installId,
             google_sub: identity.google!.sub,
-            email: identity.google!.email,
+            email: installEmail,
             name: identity.google!.name,
             picture: identity.google!.picture,
             ...(userId ? { user_id: userId } : {}),
