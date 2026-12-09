@@ -369,12 +369,14 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
           <Kpi title="Bateram o limite" value={n(stats.quota30.length)} hint={`nos últimos 30 dias · ${n(stats.quotaEver.length)} desde o início`} Icon={Gauge}/>
           <Kpi title="Checkout abandonado" value={n(stats.checkoutAbandon)} hint="abriram o pagamento e não assinaram" Icon={CreditCard}/>
         </> : <>
-          <Kpi title="Assinantes ativos" value={n(stats.current.length)} hint={`${n(stats.newSubs30)} novos nos últimos 30 dias`} Icon={Users}/>
+          <Kpi title="Assinantes ativos" value={n(stats.current.length)} hint={historyMeta?.stripeReconcile?.stripeOk && historyMeta?.stripeReconcile?.stripeComplete ? `${n(historyMeta.stripeReconcile.countedFromStripe)} Stripe + ${n(historyMeta.stripeReconcile.countedManual)} manual · ${n(stats.newSubs30)} novos em 30 dias` : `${n(stats.newSubs30)} novos nos últimos 30 dias`} Icon={Users}/>
           <Kpi title="Saudáveis" value={pct(accounts.filter((r) => r.currentSubscriber && r.status === "active").length, stats.current.length)} hint="dos assinantes com uso regular" Icon={CheckCircle2}/>
           <Kpi title="Em risco ou inativos" value={n(accounts.filter((r) => r.currentSubscriber && (r.status === "at_risk" || r.status === "inactive")).length)} hint="assinantes pagando com pouco ou nenhum uso" Icon={AlertTriangle}/>
           <Kpi title="Cancelamentos" value={n(stats.canceled)} hint={`${n(stats.canceled30)} nos últimos 30 dias`} Icon={XCircle}/>
         </>}
       </div>
+
+      {!isFree && <StripeReconcilePanel data={historyMeta?.stripeReconcile}/>}
 
       <div className="grid gap-3 lg:grid-cols-3">
         {isFree ? <>
@@ -493,4 +495,43 @@ export default function AdminSubscriberBehavior({ segment = "subscribers", selec
       <h3 className="mb-3 mt-6 text-sm font-black">Registro detalhado · data, horário e origem</h3>{selected.usageTimeline.length ? <div className="max-h-[440px] overflow-auto rounded-xl border border-[var(--tx-border)]"><div className="grid grid-cols-[minmax(130px,180px)_minmax(120px,1fr)_minmax(100px,150px)_minmax(120px,1fr)] gap-3 border-b border-[var(--tx-border)] bg-[var(--tx-surface-2)] px-3 py-2 text-[10px] font-black uppercase tracking-wide text-[var(--tx-muted)]"><span>Data e hora</span><span>Módulo</span><span>Origem</span><span>Evento</span></div>{selected.usageTimeline.map((event, index) => <div key={`${event.at}:${event.eventName}:${index}`} className="grid grid-cols-[minmax(130px,180px)_minmax(120px,1fr)_minmax(100px,150px)_minmax(120px,1fr)] gap-3 border-b border-[var(--tx-border)] px-3 py-2.5 text-[11px] last:border-0"><span className="text-[var(--tx-muted)]">{fmt(event.at)}</span><b>{event.module}</b><span>{event.surface}</span><span>{event.label}</span></div>)}</div> : <p className="text-xs text-[var(--tx-muted)]">Nenhum evento detalhado foi gravado para esta conta. A lista começa a preencher conforme a telemetria registra o uso.</p>}
     </section>}
   </div>;
+}
+
+
+// [conferência Stripe 2026-12-09] Mostra quem o cadastro dá como pago sem assinatura viva no Stripe.
+const ISSUE_LABEL: Record<string, { label: string; tone: string }> = {
+  canceled_keeps_access: { label: "Cancelou e manteve o plano", tone: "text-red-600 dark:text-red-300" },
+  duplicate: { label: "Duplicado", tone: "text-amber-700 dark:text-amber-300" },
+  stripe_not_found: { label: "Não existe no Stripe", tone: "text-amber-700 dark:text-amber-300" },
+  multiple_live: { label: "2+ assinaturas vivas", tone: "text-amber-700 dark:text-amber-300" },
+  stripe_live_site_free: { label: "Paga, mas está Free", tone: "text-amber-700 dark:text-amber-300" },
+  manual: { label: "Manual", tone: "text-[var(--tx-muted)]" },
+};
+function StripeReconcilePanel({ data }: { data: any }) {
+  const [open, setOpen] = useState(false);
+  if (!data) return null;
+  if (!data.stripeOk || !data.stripeComplete) return <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-5 text-amber-700 dark:text-amber-300">Não foi possível ler todas as assinaturas do Stripe agora. A contagem de assinantes está usando só o cadastro e pode incluir cancelados. Clique em Atualizar em alguns minutos.</div>;
+  const risky = (data.issues || []).filter((x: any) => x.issue !== "manual");
+  const byStatus = Object.entries(data.stripeLiveByStatus || {}).map(([k, v]) => `${v} ${k}`).join(" · ") || "0";
+  return <section className={`tx-surface rounded-2xl p-5 ${risky.length ? "ring-1 ring-red-500/40" : ""}`}>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h3 className="text-sm font-black">Conferência com o Stripe</h3>
+        <p className="mt-1 text-[11px] leading-5 text-[var(--tx-muted)]">Stripe: {n(data.stripeLiveTotal)} assinaturas vivas ({byStatus}). Painel: {n(data.countedAccounts)} assinantes = {n(data.countedFromStripe)} pelo Stripe + {n(data.countedManual)} manual.{data.orphanLive?.length ? ` ${n(data.orphanLive.length)} assinatura(s) do Stripe sem conta no site.` : ""}</p>
+      </div>
+      <button type="button" onClick={() => setOpen((v) => !v)} className={`rounded-lg px-3 py-1.5 text-xs font-black ${risky.length ? "bg-red-500/15 text-red-600 dark:text-red-300" : "bg-[var(--tx-surface-2)]"}`}>{risky.length ? `${n(risky.length)} divergência(s)` : "Tudo confere"} · {open ? "ocultar" : "ver"}</button>
+    </div>
+    {open && <div className="mt-3 overflow-x-auto"><table className="w-full min-w-[640px] text-left text-[11px]">
+      <thead className="text-[var(--tx-muted)]"><tr><th className="py-1 pr-2">Tipo</th><th className="pr-2">Conta</th><th className="pr-2">Cadastro</th><th className="pr-2">Stripe</th></tr></thead>
+      <tbody>{(data.issues || []).map((x: any, i: number) => <tr key={`${x.key}-${x.issue}-${i}`} className="border-t border-[var(--tx-border)] align-top">
+        <td className={`py-1.5 pr-2 font-black ${ISSUE_LABEL[x.issue]?.tone || ""}`} title={x.detail}>{ISSUE_LABEL[x.issue]?.label || x.issue}</td>
+        <td className="pr-2"><b>{x.name || "—"}</b><br/><span className="text-[var(--tx-muted)]">{x.email}</span></td>
+        <td className="pr-2">{String(x.rowPlan).toUpperCase()} · {x.rowStatus}</td>
+        <td className="break-all pr-2 text-[var(--tx-muted)]">{x.stripe}</td>
+      </tr>)}
+      {(data.orphanLive || []).map((x: any) => <tr key={x.id} className="border-t border-[var(--tx-border)] align-top">
+        <td className="py-1.5 pr-2 font-black text-[var(--tx-muted)]">Stripe sem conta</td><td className="pr-2">{x.email || "—"}</td><td className="pr-2">—</td><td className="break-all pr-2 text-[var(--tx-muted)]">{x.id} {x.status}</td>
+      </tr>)}</tbody>
+    </table>{!data.issues?.length && !data.orphanLive?.length && <p className="mt-2 text-xs text-[var(--tx-muted)]">Nenhuma divergência.</p>}</div>}
+  </section>;
 }

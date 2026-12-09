@@ -5,7 +5,7 @@ import { getAuthenticatedUser } from "@/lib/tubex-backend";
 import { isTubeXOwner } from "@/lib/tubex-owner";
 
 import { fetchAllPages } from "@/lib/tubex-paged";
-import Stripe from "stripe";
+import { fetchStripeSubscriptions, reconcileSubscribers, issueText, type StripeSubLite } from "@/lib/tubex-stripe-reconcile";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -98,47 +98,6 @@ async function fetchRecentEvents() {
   return { rows, truncated: truncated || total === null || total > 20_000 };
 }
 
-/**
- * Assinaturas direto do Stripe (fonte da verdade para data de início e cancelamento agendado).
- * `users.subscribed_at` só é gravado no checkout desde o webhook novo; contas antigas ou criadas
- * pelo invoice.paid ficavam com "data não registrada".
- */
-type StripeSubLite = { id: string; customer: string; email: string; status: string; startedAt: string | null; cancelAtPeriodEnd: boolean; cancelAt: string | null; canceledAt: string | null; endedAt: string | null; periodEnd: string | null };
-async function fetchStripeSubscriptions(): Promise<StripeSubLite[]> {
-  const key = process.env.STRIPE_SECRET_KEY;
-  if (!key) return [];
-  const toIso = (sec: any) => Number(sec) > 0 ? new Date(Number(sec) * 1000).toISOString() : null;
-  const out: StripeSubLite[] = [];
-  const deadline = Date.now() + 12_000;
-  try {
-    const stripe = new Stripe(key);
-    let startingAfter: string | undefined;
-    for (let page = 0; page < 30 && Date.now() < deadline; page++) {
-      const res: any = await stripe.subscriptions.list({ status: "all", limit: 100, expand: ["data.customer"], ...(startingAfter ? { starting_after: startingAfter } : {}) });
-      for (const sub of res.data || []) {
-        const customer: any = sub.customer;
-        const item: any = sub.items?.data?.[0] || {};
-        out.push({
-          id: String(sub.id),
-          customer: typeof customer === "string" ? customer : String(customer?.id || ""),
-          email: typeof customer === "object" && customer ? emailKey(customer.email) : "",
-          status: String(sub.status || ""),
-          startedAt: toIso(sub.start_date || sub.created),
-          cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
-          cancelAt: toIso(sub.cancel_at),
-          canceledAt: toIso(sub.canceled_at),
-          endedAt: toIso(sub.ended_at),
-          periodEnd: toIso(item.current_period_end || sub.current_period_end),
-        });
-      }
-      if (!res.has_more || !res.data?.length) break;
-      startingAfter = res.data[res.data.length - 1].id;
-    }
-  } catch (error: any) {
-    console.warn("[admin behavior] Stripe indisponível:", error?.message || error);
-  }
-  return out;
-}
 
 /** Desinstalações registradas pela página de desinstalação da extensão (todas, sem recorte). */
 async function fetchUninstalls() {
@@ -257,7 +216,7 @@ async function buildReport(request: Request) {
   const cutoff7 = now - 7 * DAY;
 
   // A base é reconstruída a partir de users + Auth. Não depende de eventos recentes.
-  const [userRows, authUsers, eventResult, installations, referrals, sales, aiCreditRows, cancellationRows, stripeSubs, uninstallRows, siteAiRows, extUsageRows] = await Promise.all([
+  const [userRows, authUsers, eventResult, installations, referrals, sales, aiCreditRows, cancellationRows, stripeFetch, uninstallRows, siteAiRows, extUsageRows] = await Promise.all([
     fetchAll("users", "*"),
     fetchAuthUsers(),
     fetchRecentEvents(),
@@ -271,6 +230,7 @@ async function buildReport(request: Request) {
     fetchSiteAiLog().catch(() => [] as any[]),
     fetchAll("tubex_usage_daily", "user_email,feature,day,count,updated_at").catch(() => [] as any[]),
   ]);
+  const stripeSubs: StripeSubLite[] = stripeFetch.subs;
   const stripeById = new Map(stripeSubs.map((s) => [s.id, s]));
   const stripeByCustomer = new Map<string, StripeSubLite[]>();
   const stripeByEmail = new Map<string, StripeSubLite[]>();
@@ -377,6 +337,22 @@ async function buildReport(request: Request) {
     extUsageByKey.get(key)!.push(row);
   }
 
+  // [conferência Stripe 2026-12-09] Assinante atual = assinatura viva no Stripe (cada uma contada
+  // uma vez) ou plano pago sem nenhum vínculo Stripe (manual). Cadastro pago com assinatura
+  // encerrada deixa de contar e aparece como "cancelado mantendo o plano".
+  const ownerOf = (email: string, row: any) => OWNER_EMAILS.includes(email) || normalizePlan(row.plan) === "owner" || row.is_owner === true || row.is_admin === true || [row.role, row.user_role, row.account_role].some((value) => ["owner", "admin", "administrator"].includes(str(value).toLowerCase()));
+  const stripeReady = stripeFetch.ok && stripeFetch.complete;
+  const reconcile = reconcileSubscribers([...buckets.values()].map((bucket) => {
+    const row = bucket.row || {};
+    const email = bucket.email || emailKey(bucket.auth?.email);
+    return {
+      key: bucket.key, email, name: displayName(row, bucket.auth), emails: [...bucket.emails],
+      rowPlan: str(row.plan).toLowerCase(), rowStatus: str(row.status).toLowerCase(),
+      stripeSubscriptionId: str(row.stripe_subscription_id) || null, stripeCustomerId: str(row.stripe_customer_id) || null,
+      isOwner: ownerOf(email, row),
+    };
+  }), stripeFetch);
+
   const accounts = [];
   let legacyAccounts = 0;
   let accountsWithoutEvents = 0;
@@ -398,13 +374,20 @@ async function buildReport(request: Request) {
     );
     // The users row is the entitlement source of truth. Affiliate referrals
     // describe attribution/conversion and must never promote a free account.
-    const effectivePlan = rawPlan;
+    const rec = reconcile.byKey.get(bucket.key);
+    const stripePlan = normalizePlan(rec?.planHint || "");
+    const effectivePlan = PAID_PLANS.has(rawPlan) ? rawPlan
+      : stripeReady && rec?.counted ? (PAID_PLANS.has(historicPlan) ? historicPlan : PAID_PLANS.has(stripePlan) ? stripePlan : "start")
+      : rawPlan;
     const billingStatus = rowStatus;
     const isOwner = OWNER_EMAILS.includes(email) || rawPlan === "owner" || row.is_owner === true || row.is_admin === true || [row.role, row.user_role, row.account_role].some((value) => ["owner", "admin", "administrator"].includes(str(value).toLowerCase()));
-    const currentSubscriber = !isOwner && PAID_PLANS.has(effectivePlan) &&
+    const rowCurrent = !isOwner && PAID_PLANS.has(effectivePlan) &&
       (VALID_STATUSES.has(billingStatus) || (!rowStatus && Boolean(stripeSubId)));
+    // Sem leitura completa do Stripe, volta à regra antiga (só o cadastro).
+    const currentSubscriber = stripeReady ? Boolean(!isOwner && rec?.counted) : rowCurrent;
+    const accessIssues = stripeReady && rec ? rec.issues.filter((i) => i !== "manual") : [];
     const formerSubscriber = !isOwner && !currentSubscriber && (
-      Boolean(stripeSubId) || salesHistory ||
+      Boolean(stripeSubId) || salesHistory || rowCurrent ||
       (PAID_PLANS.has(rawPlan) && ["canceled", "cancelled", "inactive", "expired"].includes(billingStatus))
     );
     const isSubscriber = currentSubscriber || formerSubscriber || isOwner;
@@ -692,6 +675,7 @@ async function buildReport(request: Request) {
     if (!auth?.last_sign_in_at && !bucket.installs.length && !lastAiAt) {
       statusReasons.push(auth ? "Tem conta no site, mas nunca entrou com ela." : "Nunca entrou no site nem na extensão com este e-mail (o e-mail do pagamento). Se usa outro e-mail Google, o uso aparece em outra conta.");
     }
+    for (const issue of accessIssues) statusReasons.unshift(`⚠ ${issueText(issue)}`);
     if (cancelScheduled) statusReasons.unshift(`Cancelamento agendado${accessUntil ? `: acesso até ${fmtBR(accessUntil)}` : ""}.`);
     if (lastActionAt) statusReasons.push(`Última ação real: ${fmtBR(lastActionAt)}.`);
     if (lastLoginAt) statusReasons.push(`Último login: ${fmtBR(lastLoginAt)}.`);
@@ -766,6 +750,8 @@ async function buildReport(request: Request) {
       cancelScheduledAt,
       accessUntil,
       stripeStatus: stripeSub?.status || null,
+      subscriberSource: stripeReady ? rec?.source || null : rowCurrent ? "cadastro" : null,
+      accessIssues,
       subscriptionSource: stripeSub?.startedAt ? "stripe" : subscribedAt ? "cadastro" : null,
       lastActionAt,
       lastOpenAt,
@@ -898,6 +884,7 @@ async function buildReport(request: Request) {
       productEventsTruncated: eventResult.truncated,
       installations: installations.length,
       stripeSubscriptions: stripeSubs.length,
+      stripeReconcile: stripeReady ? reconcile.summary : { ...reconcile.summary, issues: [], note: "Stripe não respondeu por completo; contagem usa só o cadastro." },
       uninstallTracking: uninstallRows.length > 0,
       generatedAt: new Date(now).toISOString(),
       note: "Contas antigas são recuperadas de users/Auth e históricos de cobrança. Uso por módulo só pode ser detalhado a partir da implantação de tubex_events.",

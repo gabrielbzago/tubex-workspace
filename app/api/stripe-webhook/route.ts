@@ -513,6 +513,45 @@ async function handleInvoicePaid(invoice: Stripe.Invoice) {
   });
 }
 
+// [conferência Stripe 2026-12-09] Rede de segurança: o rebaixamento era só do webhook do
+// backend. Se ele falhasse, o cadastro ficava pago/ativo e a pessoa mantinha o acesso.
+// Aqui só mudamos o STATUS (o plano fica como histórico; status inválido = Free em
+// effectivePlanFromRow/planoSB) e só quando o cliente não tem outra assinatura viva.
+const LIVE_SUB_STATUSES = new Set(["active", "trialing", "past_due"]);
+async function revokeAccessIfNoLiveSubscription(subscription: Stripe.Subscription) {
+  const stripe = getStripe();
+  const customerId = typeof subscription.customer === "string" ? subscription.customer : String((subscription.customer as any)?.id || "");
+  const others = customerId
+    ? (await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 100 })).data
+        .filter((s) => s.id !== subscription.id && LIVE_SUB_STATUSES.has(String(s.status)))
+    : [];
+  if (others.length) return;
+  const now = new Date().toISOString();
+  const filters = [`stripe_subscription_id.eq.${subscription.id}`, ...(customerId ? [`stripe_customer_id.eq.${customerId}`] : [])].join(",");
+  const { data: rows, error } = await supabaseAdmin.from("users").select("id,plan,status,stripe_subscription_id").or(filters);
+  if (error) throw error;
+  for (const row of rows || []) {
+    if (String(row.plan || "").toLowerCase() === "owner") continue;
+    if (!["active", "approved", "trialing", "past_due"].includes(String(row.status || "").toLowerCase())) continue;
+    // A linha aponta para outra assinatura ainda viva (outro cliente Stripe): não mexe.
+    const ownSub = String(row.stripe_subscription_id || "");
+    if (ownSub && ownSub !== subscription.id) {
+      const own = await stripe.subscriptions.retrieve(ownSub).catch(() => null);
+      if (own && LIVE_SUB_STATUSES.has(String(own.status))) continue;
+    }
+    const { error: updateError } = await supabaseAdmin.from("users").update({ status: "canceled", updated_at: now }).eq("id", row.id);
+    if (updateError) throw updateError;
+    console.log("[TubeX] Acesso pago encerrado pelo webhook do site:", { user: row.id, subscription: subscription.id, stripeStatus: subscription.status });
+  }
+}
+
+async function handleSubscriptionUpdated(subscription: Stripe.Subscription) {
+  // Fim de tentativas de cobrança (unpaid) ou assinatura encerrada sem evento deleted.
+  if (["canceled", "unpaid", "incomplete_expired"].includes(String(subscription.status))) {
+    await revokeAccessIfNoLiveSubscription(subscription);
+  }
+}
+
 async function handleSubscriptionCanceled(subscription: Stripe.Subscription) {
   const subscriptionId = subscription.id;
   const now = new Date().toISOString();
@@ -537,6 +576,8 @@ async function handleSubscriptionCanceled(subscription: Stripe.Subscription) {
     .eq("stripe_subscription_id", subscriptionId);
 
   if (userError) throw userError;
+
+  await revokeAccessIfNoLiveSubscription(subscription);
 
   // A solicitação só fica concluída quando o Stripe confirma o fim efetivo
   // da assinatura (após o período pago), nunca no simples agendamento.
@@ -684,6 +725,9 @@ export async function POST(req: Request) {
         break;
       case "customer.subscription.deleted":
         await handleSubscriptionCanceled(event.data.object as Stripe.Subscription);
+        break;
+      case "customer.subscription.updated":
+        await handleSubscriptionUpdated(event.data.object as Stripe.Subscription);
         break;
       case "charge.dispute.created":
         await handleChargeback(event.data.object as Stripe.Dispute);

@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isTubeXOwner } from "@/lib/tubex-owner";
 import { fetchEventsSince, fetchTable } from "@/lib/tubex-paged";
 import { listAuthUsers } from "@/lib/tubex-auth-users";
+import { fetchStripeSubscriptions, reconcileSubscribers, rowIsPaid } from "@/lib/tubex-stripe-reconcile";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -99,11 +100,12 @@ async function buildReport(request: Request) {
   const since = new Date(Math.min(prevSince.getTime(), Date.parse(monthStart))).toISOString();
   // Paginado: o Supabase corta cada resposta em 1.000 linhas. Antes, só os eventos
   // mais recentes (hoje) chegavam e os dias anteriores apareciam zerados.
-  const [eventResult, installResult, userResult, authUsers] = await Promise.all([
+  const [eventResult, installResult, userResult, authUsers, stripeFetch] = await Promise.all([
     fetchEventsSince(since, "id,user_id,install_id,event_name,module,email:properties->>email,created_at", undefined, 150_000, 25_000),
     fetchTable("tubex_installations", "install_id,google_sub,email,name,picture,user_id,extension_version,first_seen,last_seen", "last_seen"),
-    fetchTable("users", "id,email,name,plan"),
+    fetchTable("users", "*"),
     listAuthUsers().catch(() => []),
+    fetchStripeSubscriptions(),
   ]);
   const authById = new Map(authUsers.map((u) => [u.id, u]));
   const authByEmail = new Map(authUsers.filter((u) => u.email).map((u) => [u.email as string, u]));
@@ -113,6 +115,27 @@ async function buildReport(request: Request) {
   const rows: any[] = allRows;
   const installs: any[] = installResult.rows;
   const userRows: any[] = userResult.rows;
+  // [conferência Stripe 2026-12-09] Antes: qualquer linha com plano pago, sem olhar status
+  // (cancelados que mantiveram o plano entravam na conta). Agora: mesma regra da aba Assinantes.
+  const ownerEmails = new Set([process.env.OWNER_EMAILS || "", process.env.OWNER_EMAIL || "", process.env.NEXT_PUBLIC_OWNER_EMAIL || "", "gabrielbzago@gmail.com"].join(",").split(",").map(v => v.trim().toLowerCase()).filter(Boolean));
+  const rowsByEmail = new Map<string, any[]>();
+  for (const u of userRows) {
+    const e = String(u.email || "").trim().toLowerCase();
+    if (e) rowsByEmail.set(e, [...(rowsByEmail.get(e) || []), u]);
+  }
+  const reconcileInputs = [...rowsByEmail.entries()].map(([email, list]) => {
+    const best = list.find(u => rowIsPaid(String(u.plan || "").toLowerCase(), String(u.status || "").toLowerCase(), u.stripe_subscription_id)) || list[0];
+    return {
+      key: email, email, name: best.name || null, emails: [email],
+      rowPlan: String(best.plan || "").toLowerCase(), rowStatus: String(best.status || "").toLowerCase(),
+      stripeSubscriptionId: best.stripe_subscription_id || null, stripeCustomerId: best.stripe_customer_id || null,
+      isOwner: ownerEmails.has(email) || String(best.plan || "").toLowerCase() === "owner",
+    };
+  });
+  const stripeReady = stripeFetch.ok && stripeFetch.complete;
+  const subscriptionsNow = stripeReady
+    ? reconcileSubscribers(reconcileInputs, stripeFetch).summary.countedAccounts
+    : reconcileInputs.filter(x => !x.isOwner && rowIsPaid(x.rowPlan, x.rowStatus, x.stripeSubscriptionId)).length;
   const userMap = new Map(userRows.map(u => [u.id, u]));
   const installMap = new Map(installs.map(i => [i.install_id, i]));
   const emailMap = new Map(userRows.map(u => [String(u.email || "").toLowerCase(), u]));
@@ -310,7 +333,7 @@ async function buildReport(request: Request) {
   };
   return NextResponse.json({
     days, month: requestedMonth, monthlyLeaderboardAvailable: true,
-    totals: { installs: installsInPeriod, logins: uniqueLogins.size, searches: searchesNow, subscriptions: userRows.filter(u => ["start","member","pro","expert"].includes(String(u.plan || "").toLowerCase())).length, activeAccounts },
+    totals: { installs: installsInPeriod, logins: uniqueLogins.size, searches: searchesNow, subscriptions: subscriptionsNow, activeAccounts },
     funnel: [
       { name: "Instalações identificadas", value: installsInPeriod },
       { name: "Contas com login", value: uniqueLogins.size },
