@@ -54,6 +54,10 @@ export type GoogleScopes = {
 export type ChannelAnalytics = {
   range: AnalyticsRange;
   fetchedAt: string;
+  /** Último dia (AAAA-MM-DD) que o YouTube Analytics já fechou. O período termina nele. */
+  dataThrough: string;
+  /** Dias entre hoje e dataThrough (normalmente 2–3). */
+  lagDays: number;
   core: Section<CoreTotals>;
   previous: Section<CoreTotals>;
   reach: Section<ReachTotals>;
@@ -123,6 +127,14 @@ function previousRange(r: AnalyticsRange): AnalyticsRange {
   const start = new Date(end.getTime() - (r.days - 1) * 86400000);
   return { startDate: iso(start), endDate: iso(end), days: r.days };
 }
+
+/** N dias terminando em endDate (AAAA-MM-DD), inclusive. */
+export function rangeEndingAt(endDate: string, days: number): AnalyticsRange {
+  const end = new Date(`${endDate}T12:00:00Z`);
+  const start = new Date(end.getTime() - (Math.max(1, days) - 1) * 86400000);
+  return { startDate: iso(start), endDate: iso(end), days: Math.max(1, days) };
+}
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000);
 
 export class AnalyticsError extends Error {
   constructor(public kind: AnalyticsErrorKind, message: string, public status = 0, public reason = "") { super(message); }
@@ -294,13 +306,30 @@ async function retention(token: string, range: AnalyticsRange, videoId: string):
   return rowsAsObjects(rep).map((r) => ({ ratio: num(r.elapsedVideoTimeRatio), watchRatio: num(r.audienceWatchRatio), relative: num(r.relativeRetentionPerformance) }));
 }
 
+/* ----------------------------- frescor dos dados ----------------------------- */
+
+/**
+ * O YouTube Analytics só fecha cada dia 2–3 dias depois. Pedir "até hoje" devolve os últimos dias vazios:
+ * os "28 dias" viravam ~25 e a comparação com o período anterior ficava injusta. Aqui descobrimos o último
+ * dia que já tem dados, para o período terminar nele.
+ */
+export async function latestAnalyticsDay(token: string): Promise<string> {
+  const fallback = iso(new Date(Date.now() - 3 * 86400000));
+  try {
+    const rows = await daily(token, rangeForDays(10));
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i].views > 0 || rows[i].minutesWatched > 0) return rows[i].day;
+  } catch {}
+  return fallback;
+}
+
 /* ------------------------------ relatórios ------------------------------ */
 
 export type ReportOptions = { days?: number; range?: AnalyticsRange; topVideos?: number; skipRevenue?: boolean };
 
 /** Relatório completo do canal. Nunca lança: cada bloco traz ok/erro. */
 export async function fetchChannelAnalytics(token: string, opts: ReportOptions = {}): Promise<ChannelAnalytics> {
-  const range = opts.range || rangeForDays(opts.days || 28);
+  const dataThrough = opts.range?.endDate || await latestAnalyticsDay(token);
+  const range = opts.range || rangeEndingAt(dataThrough, opts.days || 28);
   const prev = previousRange(range);
   const [c, p, rc, rv, d, tr, ct, dv, co, ss, dm, tv] = await Promise.all([
     section(() => core(token, range)),
@@ -316,7 +345,8 @@ export async function fetchChannelAnalytics(token: string, opts: ReportOptions =
     section(() => demographics(token, range)),
     section(() => topVideos(token, range, opts.topVideos || 25)),
   ]);
-  return { range, fetchedAt: new Date().toISOString(), core: c, previous: p, reach: rc, revenue: rv, daily: d, traffic: tr, contentTypes: ct, devices: dv, countries: co, subscribedStatus: ss, demographics: dm, topVideos: tv };
+  const lagDays = Math.max(0, daysBetween(dataThrough, iso(new Date())));
+  return { range, fetchedAt: new Date().toISOString(), dataThrough, lagDays, core: c, previous: p, reach: rc, revenue: rv, daily: d, traffic: tr, contentTypes: ct, devices: dv, countries: co, subscribedStatus: ss, demographics: dm, topVideos: tv };
 }
 
 /**
@@ -381,7 +411,7 @@ export const fmtDuration = (s: number) => { s = Math.round(s); const h = Math.fl
 
 /** Texto compacto (≈1.5k caracteres) com os números do canal, pronto para prompt. */
 export function summarizeChannelAnalytics(a: ChannelAnalytics): string {
-  const L: string[] = [`ANALYTICS DO CANAL (YouTube Analytics, ${a.range.startDate} a ${a.range.endDate}, ${a.range.days} dias)`];
+  const L: string[] = [`ANALYTICS DO CANAL (YouTube Analytics, ${a.range.startDate} a ${a.range.endDate}, ${a.range.days} dias; o YouTube só fecha cada dia 2–3 dias depois, então ${a.range.endDate} é o último dia com números oficiais)`];
   if (a.core.ok) {
     const c = a.core.data;
     L.push(`Views ${int(c.views)} · Horas assistidas ${int(c.minutesWatched / 60)} · Duração média ${fmtDuration(c.avgViewDuration)} · % média assistida ${pct(c.avgViewPercentage)}`);

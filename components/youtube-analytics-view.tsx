@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import {
   BarChart3, Eye, Clock3, Timer, Percent, UserPlus, MousePointerClick, ImageIcon, Wallet, RefreshCw, Loader2, ShieldCheck,
   ShieldAlert, CheckCircle2, AlertTriangle, X, Search, Globe2, MonitorSmartphone, Users, PlayCircle,
-  ArrowUpRight, ArrowDownRight, Sparkles, ThumbsUp, Share2,
+  ArrowUpRight, ArrowDownRight, Sparkles, ThumbsUp, Share2, CalendarCheck,
 } from "lucide-react";
 import { useChannelData } from "@/lib/tubex-youtube";
 import { getGoogleAccessToken, getGoogleScopes, googleAccessLost, startChannelConnect } from "@/lib/tubex-google-token-client";
@@ -250,6 +250,26 @@ function VideoPanel({ video, onClose }: { video: TopVideo; onClose: () => void }
   );
 }
 
+/** Até quando o YouTube já fechou os números oficiais. */
+function Freshness({ report }: { report: ChannelAnalytics }) {
+  const at = new Date(report.fetchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const lag = report.lagDays;
+  return (
+    <section className="tx-ya-fresh" aria-live="polite">
+      <div className="tx-ya-fresh-main">
+        <span className="tx-ya-fresh-icon"><CalendarCheck size={16} /></span>
+        <div className="min-w-0">
+          <p className="tx-ya-fresh-title">Números oficiais até <span className="tx-gold">{dayLabel(report.dataThrough)}</span></p>
+          <p className="tx-ya-fresh-sub">
+            Período de {dayLabel(report.range.startDate)} a {dayLabel(report.dataThrough)}, o último dia que o YouTube já fechou{lag > 0 ? ` (há ${lag} ${lag === 1 ? "dia" : "dias"})` : ""}. O Google leva de 2 a 3 dias para consolidar cada dia; os dias seguintes entram aqui assim que ele fecha.
+          </p>
+        </div>
+      </div>
+      <span className="tx-ya-fresh-at">Atualizado às {at}</span>
+    </section>
+  );
+}
+
 /* ---------------------------------- view ---------------------------------- */
 
 export default function YouTubeAnalyticsView() {
@@ -296,7 +316,7 @@ export default function YouTubeAnalyticsView() {
       <div className="min-w-0">
         <p className="tx-ya-kicker"><BarChart3 size={13} /> YouTube Analytics</p>
         <h1>Analytics <span className="tx-gold">completo</span> do canal</h1>
-        <p className="tx-ya-sub">{channel?.channel.title ? `${channel.channel.title} · ` : ""}dados oficiais do YouTube Studio, com cerca de 2 dias de atraso.</p>
+        <p className="tx-ya-sub">{channel?.channel.title ? `${channel.channel.title} · ` : ""}dados oficiais do YouTube Studio{report ? `, fechados até ${dayLabel(report.dataThrough)}` : ""}.</p>
       </div>
       <div className="tx-ya-controls">
         <div className="tx-ya-seg" role="tablist" aria-label="Período">{RANGES.map(([d, l]) => <button key={d} role="tab" aria-selected={days === d} className={days === d ? "is-active" : ""} onClick={() => setDays(d)}>{l}</button>)}</div>
@@ -329,6 +349,7 @@ export default function YouTubeAnalyticsView() {
       ) : fatal === "error" || !report ? (
         <section className="tx-ya-card"><p className="tx-ya-empty">Não foi possível carregar o Analytics agora. <button className="tx-ya-link" onClick={() => void load(days)}>Tentar de novo</button></p><GoogleDiagnosis /></section>
       ) : <>
+        <Freshness report={report} />
         <div className={`tx-ya-kpis ${loading ? "is-loading" : ""}`}>
           <Kpi icon={Eye} label="Visualizações" value={c ? nf(c.views) : "—"} change={c && delta(c.views, p?.views)} hint="vs. período anterior" delay={0} />
           <Kpi icon={Clock3} label="Tempo de exibição" value={c ? hours(c.minutesWatched) : "—"} change={c && delta(c.minutesWatched, p?.minutesWatched)} delay={40} />
