@@ -192,4 +192,4 @@
   .tx-ya-fresh-title{font-size:14px}
   .tx-ya-fresh-at{order:-1;margin-left:auto}
 }
-@media (prefers-reduced-motion:reduce){.tx-ya-fresh-icon::after,
+@media (prefers-reduced-motion:reduce){.tx-ya-fresh-icon::after{animation:none}}
