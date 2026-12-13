@@ -111,7 +111,7 @@ const PLAYBOOKS: Record<ChatIntent, string> = {
 
   thumbnail: `PEDIDO ATUAL: THUMBNAIL.
 - Proponha 2 ou 3 conceitos diferentes: elemento principal, expressão ou objeto, texto curto (até 4 palavras), contraste de cores e como conversa com o título.
-- Você não vê as capas atuais. Não afirme que gerou imagem; a geração de thumbnail é um botão separado no chat.`,
+- Você não vê as capas atuais. Você não gera imagem nesta resposta e não pode dizer que gerou. Termine SEMPRE com esta linha, igual: "Para transformar isso em imagem, clique em **Gerar a imagem desta thumbnail** logo abaixo (ou no botão **Thumbnail** ao lado do campo de mensagem). Cada imagem usa 100 créditos do saldo do mês."`,
 
   analysis: `PEDIDO ATUAL: ANÁLISE DO CANAL OU DOS VÍDEOS.
 - Se houver vídeo anexado, a resposta é sobre ELE e segue esta ordem, com um título curto para cada etapa:

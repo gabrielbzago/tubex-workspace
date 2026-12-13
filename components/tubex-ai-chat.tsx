@@ -148,6 +148,9 @@ function CreditStore({ quota, packs, upgrade, buying, onBuy, error, compact = fa
   );
 }
 
+/** Pedido de capa digitado no chat: mostra o atalho para gerar a imagem (o chat só devolve texto). */
+const THUMB_REQUEST = /\b(thumb(?:nail)?s?|miniaturas?|capas?)\b/i;
+
 const STORAGE_KEY = "tubex-ai-conversations-v2";
 const starters = [
   { icon: ChartNoAxesCombined, title: "Analise meu canal", text: "Faça um diagnóstico do meu canal com os dados disponíveis. Identifique oportunidades e prioridades." },
@@ -1014,6 +1017,11 @@ export default function TubeXAIChat() {
                   <div className="tx-ai-message-col">
                     <div className={`tx-ai-message ${m.role === "user" ? "user" : "assistant"} ${isTyping ? "is-typing" : ""}`}>{m.role === "assistant" ? <AssistantMessage content={content} /> : m.content}</div>
                     {m.image && <figure className="tx-ai-generated tx-ai-generated-inline"><img src={m.image} alt="Thumbnail gerada pelo TubeX AI" loading="lazy"/><figcaption><button type="button" onClick={() => downloadImage(m.image!)}><Download size={14}/> Salvar imagem</button><button type="button" onClick={() => thumbnailVariation(i)}><RefreshCw size={14}/> Fazer variação</button></figcaption></figure>}
+                    {m.role === "assistant" && !isTyping && !m.image && i > 0 && messages[i - 1]?.role === "user" && THUMB_REQUEST.test(messages[i - 1].content) && !messages[i - 1].content.startsWith("Criar thumbnail: ") && (
+                      <button type="button" className="tx-ai-generate-btn mt-2 self-start" disabled={imageBusy} onClick={() => { setThumbnailPrompt(messages[i - 1].content.slice(0, 1800)); setThumbnailMode(true); }}>
+                        <WandSparkles size={14}/> Gerar a imagem desta thumbnail · 100 créditos
+                      </button>
+                    )}
                     {m.role === "assistant" && !isTyping && i > 0 && (
                       <div className="tx-ai-message-actions">
                         <button type="button" onClick={() => copyMessage(m.content, i)} title="Copiar resposta">{copiedIndex === i ? <Check size={14}/> : <Copy size={14}/>}<span>{copiedIndex === i ? "Copiado" : "Copiar"}</span></button>
