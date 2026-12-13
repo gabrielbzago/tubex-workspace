@@ -51,7 +51,7 @@ function ThumbnailReferencePreview({ file, onRemove, disabled }: { file: Compres
 /** Custo de cada ação, mostrado na loja para o assinante entender o consumo. */
 const CREDIT_COST_TABLE: [string, string][] = [
   ["Pergunta rápida", "1"], ["Análise profunda", "3"], ["Títulos", "3"], ["Descrição", "1"], ["Roteiro", "5"],
-  ["Imagem anexada (saldo do mês)", "+12"], ["Thumbnail (saldo do mês)", "100"],
+  ["Imagem anexada (saldo do mês)", "+12"], ["Thumbnail além da cota do plano", "100"],
 ];
 /** [plano, créditos por dia no chat, saldo do mês para thumbnails e imagens] */
 const PLAN_ALLOWANCES: [string, number, string][] = [
@@ -84,7 +84,7 @@ function CreditStore({ quota, packs, upgrade, buying, onBuy, error, compact = fa
             <small>Saldo do mês</small>
             <b>{fmt(quota.monthly!.remaining)}<span> de {fmt(quota.monthly!.limit)}</span></b>
             <i className="tx-credit-meter is-month" aria-hidden><span style={{ width: `${pct(quota.monthly)}%` }}/></i>
-            <em>thumbnails e imagens · renova {fmtDay(quota.monthly!.resetsAt)}</em>
+            <em>imagens e thumbnails extras · renova {fmtDay(quota.monthly!.resetsAt)}</em>
           </div>
           <div><small>Créditos extras</small><b>{fmt(quota.packBalance || 0)}</b><em>não expiram · usados por último</em></div>
           {quota.fairUseBlocked && <p className="tx-credit-fair" role="status">Você chegou ao limite de uso justo do plano neste ciclo. A franquia volta em {fmtDay(quota.monthly!.resetsAt)}; créditos extras continuam funcionando.</p>}
@@ -364,6 +364,15 @@ export default function TubeXAIChat() {
   const [thumbnailMode, setThumbnailMode] = useState(false);
   const [thumbnailPrompt, setThumbnailPrompt] = useState("");
   const [thumbnailFiles, setThumbnailFiles] = useState<CompressedImage[]>([]);
+  /** Cota de thumbnails do plano, somando site e extensão (vem do servidor). */
+  const [thumbInfo, setThumbInfo] = useState<{ usedToday: number; usedMonth: number; perDay: number; perMonth: number; unlimited?: boolean } | null>(null);
+  useEffect(() => {
+    if (!thumbnailMode) return;
+    let cancelled = false;
+    authedFetch("/api/ai/thumbnail", { method: "GET" }).then(r => r.ok ? r.json() : null).then(data => { if (!cancelled && data?.thumbs) setThumbInfo(data.thumbs); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [thumbnailMode]);
+  const thumbIncluded = !thumbInfo || thumbInfo.unlimited || (thumbInfo.usedToday < thumbInfo.perDay && (thumbInfo.perMonth <= 0 || thumbInfo.usedMonth < thumbInfo.perMonth));
   const [preparingRefs, setPreparingRefs] = useState(false);
   const [imageElapsed, setImageElapsed] = useState(0);
   // Streaming: mensagem que está chegando agora, fase ("lendo canal", "escrevendo"…) e fila.
@@ -820,17 +829,18 @@ export default function TubeXAIChat() {
       });
       const payload = await response.json().catch(() => ({}));
       if (payload.quota) setQuota(payload.quota);
+      if (payload.thumbs) setThumbInfo(current => ({ ...(current || {}), ...payload.thumbs }));
       if (!response.ok) {
         setUpgradeRequired(Boolean(payload.upgradeRequired));
         throw new Error(payload.error || (response.status === 413
           ? "As imagens de referência ficaram grandes demais. Remova uma e tente de novo."
-          : response.status === 504 ? "A geração passou do tempo limite. Tente de novo; seus créditos foram devolvidos." : `Não foi possível gerar a imagem (${response.status}).`));
+          : response.status === 504 ? "A geração passou do tempo limite. Tente de novo; nada foi cobrado." : `Não foi possível gerar a imagem (${response.status}).`));
       }
       updateMessages([...base, { role: "assistant", kind: "thumbnail", image: payload.image, content: `Pronto! Aqui está sua thumbnail para **${brief.length > 80 ? `${brief.slice(0, 80)}…` : brief}**. Salve a imagem ou peça uma variação.` }], sessionId);
     } catch (e: any) {
       // Devolve o pedido ao painel para tentar de novo sem redigitar.
       setThumbnailPrompt(brief); setThumbnailFiles(refs); setThumbnailMode(true);
-      setError(timeout.signal.aborted ? "A geração demorou mais que o esperado. Seus créditos foram devolvidos; tente novamente (seu pedido continua no painel)." : e?.message || "Falha ao gerar thumbnail.");
+      setError(timeout.signal.aborted ? "A geração demorou mais que o esperado. Nada foi cobrado; tente novamente (seu pedido continua no painel)." : e?.message || "Falha ao gerar thumbnail.");
     }
     finally { window.clearTimeout(timeoutId); window.clearInterval(ticker); setImageBusy(false); }
   }
@@ -1019,7 +1029,7 @@ export default function TubeXAIChat() {
                     {m.image && <figure className="tx-ai-generated tx-ai-generated-inline"><img src={m.image} alt="Thumbnail gerada pelo TubeX AI" loading="lazy"/><figcaption><button type="button" onClick={() => downloadImage(m.image!)}><Download size={14}/> Salvar imagem</button><button type="button" onClick={() => thumbnailVariation(i)}><RefreshCw size={14}/> Fazer variação</button></figcaption></figure>}
                     {m.role === "assistant" && !isTyping && !m.image && i > 0 && messages[i - 1]?.role === "user" && THUMB_REQUEST.test(messages[i - 1].content) && !messages[i - 1].content.startsWith("Criar thumbnail: ") && (
                       <button type="button" className="tx-ai-generate-btn mt-2 self-start" disabled={imageBusy} onClick={() => { setThumbnailPrompt(messages[i - 1].content.slice(0, 1800)); setThumbnailMode(true); }}>
-                        <WandSparkles size={14}/> Gerar a imagem desta thumbnail · 100 créditos
+                        <WandSparkles size={14}/> Gerar a imagem desta thumbnail
                       </button>
                     )}
                     {m.role === "assistant" && !isTyping && i > 0 && (
@@ -1050,7 +1060,7 @@ export default function TubeXAIChat() {
                 <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold">Imagens de referência</p><p className="mt-0.5 text-[10px] text-[var(--tx-muted)]">Fotos, personagens ou capas para inspirar o resultado · até 3 imagens de qualquer tamanho (reduzimos automaticamente)</p></div><button type="button" onClick={() => thumbnailAttachmentRef.current?.click()} disabled={imageBusy || preparingRefs || thumbnailFiles.length >= 3} className="tx-ai-tool-btn">{preparingRefs ? <LoaderCircle size={14} className="animate-spin"/> : <Plus size={14}/>}<span>{preparingRefs ? "Preparando…" : "Adicionar imagens"}</span></button></div>
                 {thumbnailFiles.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{thumbnailFiles.map((file, index) => <ThumbnailReferencePreview key={`${file.name}:${index}`} file={file} disabled={imageBusy} onRemove={() => setThumbnailFiles(items => items.filter((_, i) => i !== index))}/>)}</div>}
               </div>
-              <div className="flex items-center justify-between gap-3"><p className="text-[10px] text-[var(--tx-muted)]">{thumbnailPrompt.trim().length > 0 && thumbnailPrompt.trim().length < 5 ? "Descreva um pouco mais (mínimo 5 letras)." : "As imagens são usadas só nesta geração. Se falhar, os créditos voltam."}</p><button onClick={() => void generateThumbnail()} disabled={imageBusy || preparingRefs || thumbnailPrompt.trim().length < 5} className="tx-ai-generate-btn">{imageBusy ? <><LoaderCircle size={14} className="animate-spin"/> Gerando…</> : <><WandSparkles size={14}/> Gerar thumbnail · 100 créditos</>}</button></div>
+              <div className="flex items-center justify-between gap-3"><p className="text-[10px] text-[var(--tx-muted)]">{thumbnailPrompt.trim().length > 0 && thumbnailPrompt.trim().length < 5 ? "Descreva um pouco mais (mínimo 5 letras)." : (thumbInfo && !thumbInfo.unlimited ? `Seu plano: ${thumbInfo.usedToday} de ${thumbInfo.perDay} hoje${thumbInfo.perMonth > 0 ? ` · ${thumbInfo.usedMonth} de ${thumbInfo.perMonth} no mês` : ""} (site + extensão). Depois disso, 100 créditos cada. Se falhar, não conta.` : "As imagens são usadas só nesta geração. Se falhar, não conta.")}</p><button onClick={() => void generateThumbnail()} disabled={imageBusy || preparingRefs || thumbnailPrompt.trim().length < 5} className="tx-ai-generate-btn">{imageBusy ? <><LoaderCircle size={14} className="animate-spin"/> Gerando…</> : <><WandSparkles size={14}/> {thumbIncluded ? "Gerar thumbnail · incluída no plano" : "Gerar thumbnail · 100 créditos"}</>}</button></div>
             </div>}
             <form onSubmit={e => { e.preventDefault(); void send(); }} className="tx-ai-composer">
               {selectedVideos.length > 0 && <div className="flex flex-wrap gap-2 pb-2">

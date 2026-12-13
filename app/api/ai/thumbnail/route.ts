@@ -4,10 +4,26 @@ import { resolveAccountPlan } from "@/lib/tubex-plan";
 import { AI_CREDIT_COSTS, aiPlanKey, creditsExhaustedMessage, estimateThumbnailCostUsd, recordAISpend, reserveCredits, releaseCredits, type CreditReservation } from "@/lib/tubex-ai-credits";
 import { AI_UPGRADE_PATH } from "@/lib/tubex-ai-packs";
 import { logAIChat } from "@/lib/tubex-ai-log";
+import { normalizeEmail } from "@/lib/tubex-plan";
+import { readThumbQuota, releaseThumb, reserveThumb, type ThumbQuotaStatus } from "@/lib/tubex-thumb-quota";
 
 export const runtime = "nodejs";
 // Geração com referência pode passar de 60s; o navegador espera até ~115s.
 export const maxDuration = 120;
+
+/** Cota de thumbnails do plano (site + extensão somados), para o painel mostrar. */
+export async function GET(request: Request) {
+  const user = await getAuthenticatedUser(request);
+  if (!user) return NextResponse.json({ error: "Sessão expirada. Entre novamente." }, { status: 401 });
+  try {
+    const resolved = await resolveAccountPlan(user);
+    const plan = aiPlanKey(resolved.plan);
+    const email = normalizeEmail(resolved.email || user.email);
+    return NextResponse.json({ plan, thumbs: await readThumbQuota(email, plan) });
+  } catch {
+    return NextResponse.json({ plan: "free", thumbs: null });
+  }
+}
 
 export async function POST(request: Request) {
   const startedAt = Date.now();
@@ -18,6 +34,8 @@ export async function POST(request: Request) {
 
   let reserved = false;
   let reservation: CreditReservation | null = null;
+  let thumbStatus: ThumbQuotaStatus | null = null;
+  let quotaEmail = "";
   try {
     const { prompt, title, references: rawReferences } = await request.json();
     const brief = String(prompt || title || "").trim();
@@ -39,14 +57,23 @@ export async function POST(request: Request) {
 
     const resolved = await resolveAccountPlan(user);
     const plan = aiPlanKey(resolved.plan);
-    const cost = AI_CREDIT_COSTS.thumbnail;
-    // Thumbnail usa o saldo do mês (e depois pacotes), nunca a energia diária do chat.
-    const attempt = await reserveCredits(user.id, plan, cost, "creative", { action: "thumbnail" });
-    if (!attempt.allowed) {
+    quotaEmail = normalizeEmail(resolved.email || user.email);
+    // 1) Cota do plano (mesma contagem da extensão, por e-mail). Dentro dela não gasta créditos.
+    thumbStatus = await reserveThumb(quotaEmail, plan);
+    if (thumbStatus.mode === "blocked") {
+      await logAIChat(user, { kind: "thumbnail", ok: false, code: "THUMB_DAILY_CAP", action: "thumbnail", durationMs: Date.now() - startedAt });
+      return NextResponse.json({ error: "Você chegou ao limite de uso justo de thumbnails de hoje (somando site e extensão). Amanhã libera de novo.", code: "THUMB_DAILY_CAP", thumbs: thumbStatus }, { status: 429 });
+    }
+    const included = thumbStatus.mode !== "credits";
+    const cost = included ? 0 : AI_CREDIT_COSTS.thumbnail;
+    // 2) Passou da cota do plano: usa o saldo do mês e depois os pacotes, como antes.
+    const attempt: CreditReservation | null = included ? null : await reserveCredits(user.id, plan, cost, "creative", { action: "thumbnail" });
+    if (attempt && !attempt.allowed) {
+      await releaseThumb(quotaEmail, thumbStatus); thumbStatus = null;
       const quota = attempt.quota;
       await logAIChat(user, { kind: "thumbnail", ok: false, code: attempt.planBlocked ? "AI_FAIR_USE_LIMIT" : "AI_CREDITS_EXHAUSTED", action: "thumbnail", durationMs: Date.now() - startedAt });
       return NextResponse.json({
-        error: creditsExhaustedMessage(quota, cost, "creative", "A thumbnail"),
+        error: `As thumbnails do seu plano já foram usadas (somando site e extensão). ${creditsExhaustedMessage(quota, cost, "creative", "Uma thumbnail extra")}`,
         upgradeRequired: true,
         code: "AI_CREDITS_EXHAUSTED",
         quota,
@@ -54,7 +81,8 @@ export async function POST(request: Request) {
       }, { status: 429 });
     }
     reservation = attempt;
-    reserved = true;
+    reserved = Boolean(attempt);
+    const refundNote = included ? "Essa tentativa não contou na sua cota." : "Seus créditos foram devolvidos.";
 
     const imagePrompt = `Crie uma thumbnail profissional para YouTube, proporção horizontal 16:9, resolução alta, composição cinematográfica, leitura imediata em tela pequena, foco visual único, contraste forte e acabamento premium. Siga fielmente o briefing do usuário. Inclua somente textos, nomes, logotipos, marcas e elementos que o usuário pedir explicitamente. Não acrescente o nome do canal, nome do criador, identidade TubeX, logotipo, marca d'água, assinatura ou qualquer texto por conta própria; o contexto do canal não autoriza adicionar branding à imagem. Se houver texto solicitado, escreva exatamente e corretamente em português. ${imageInputs.length ? "Use as imagens anexadas como referência visual de estilo, personagem ou composição; não adicione elementos que não foram solicitados." : ""} Brief do usuário: ${brief}`;
     const hasReferences = imageInputs.length > 0;
@@ -73,31 +101,36 @@ export async function POST(request: Request) {
     } finally { clearTimeout(generationTimeout); }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      await releaseCredits(user.id, reservation); reserved = false;
+      if (reserved) await releaseCredits(user.id, reservation); reserved = false;
+      await releaseThumb(quotaEmail, thumbStatus); thumbStatus = null;
       const providerMessage = String(data?.error?.message || "");
       console.error("[TubeX AI thumbnail]", response.status, providerMessage.slice(0, 300));
       await logAIChat(user, { kind: "thumbnail", ok: false, code: `OPENAI_${response.status}`, action: "thumbnail", durationMs: Date.now() - startedAt });
       const friendly = /safety|moderation|policy|rejected/i.test(providerMessage)
-        ? "Esse pedido foi bloqueado pelo filtro de segurança do gerador de imagens. Ajuste a descrição (evite pessoas reais, marcas ou conteúdo sensível) e tente de novo. Seus créditos foram devolvidos."
+        ? `Esse pedido foi bloqueado pelo filtro de segurança do gerador de imagens. Ajuste a descrição (evite pessoas reais, marcas ou conteúdo sensível) e tente de novo. ${refundNote}`
         : response.status === 429
-          ? "O gerador de imagens está ocupado agora. Tente de novo em alguns segundos; seus créditos foram devolvidos."
-          : "Não foi possível gerar a thumbnail agora. Seus créditos foram devolvidos; tente novamente.";
-      return NextResponse.json({ error: friendly, quota: attempt.quotaIfReleased }, { status: response.status === 429 ? 503 : 502 });
+          ? `O gerador de imagens está ocupado agora. Tente de novo em alguns segundos. ${refundNote}`
+          : `Não foi possível gerar a thumbnail agora. ${refundNote} Tente novamente.`;
+      return NextResponse.json({ error: friendly, ...(attempt ? { quota: attempt.quotaIfReleased } : {}) }, { status: response.status === 429 ? 503 : 502 });
     }
     const b64 = data?.data?.[0]?.b64_json;
     if (!b64) throw new Error("O serviço não retornou a imagem.");
     reserved = false;
+    thumbStatus = { ...thumbStatus, counted: false };
     const costUsd = estimateThumbnailCostUsd(imageInputs.length);
-    await recordAISpend(user.id, reservation, costUsd);
-    await logAIChat(user, { kind: "thumbnail", ok: true, action: "thumbnail", model: "gpt-image", credits: cost, durationMs: Date.now() - startedAt, costUsd });
+    // Thumbnail da cota do plano não entra no teto de gasto do chat (senão o chat pausaria).
+    if (attempt) await recordAISpend(user.id, reservation, costUsd);
+    await logAIChat(user, { kind: "thumbnail", ok: true, action: included ? "thumbnail_plan" : "thumbnail", model: "gpt-image", credits: cost, durationMs: Date.now() - startedAt, costUsd });
     return NextResponse.json({
       image: `data:image/jpeg;base64,${b64}`,
-      quota: attempt.quota,
+      ...(attempt ? { quota: attempt.quota } : {}),
+      thumbs: { usedToday: thumbStatus.usedToday, usedMonth: thumbStatus.usedMonth, perDay: thumbStatus.perDay, perMonth: thumbStatus.perMonth, charged: cost },
     });
   } catch (error: any) {
     if (reserved) { try { await releaseCredits(user.id, reservation); } catch {} }
+    await releaseThumb(quotaEmail, thumbStatus);
     console.error("[TubeX AI thumbnail]", error?.message || error);
     await logAIChat(user, { kind: "thumbnail", ok: false, code: "THUMBNAIL_FAILED", action: "thumbnail", durationMs: Date.now() - startedAt });
-    return NextResponse.json({ error: `${error?.message || "Não foi possível gerar a thumbnail."} Os créditos reservados foram devolvidos.` }, { status: 500 });
+    return NextResponse.json({ error: `${error?.message || "Não foi possível gerar a thumbnail."} Nada foi cobrado.` }, { status: 500 });
   }
 }
