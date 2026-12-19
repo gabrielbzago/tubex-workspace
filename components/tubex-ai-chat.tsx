@@ -16,7 +16,7 @@ import { AI_CREDIT_PACKS, AI_UPGRADE_PATH, formatBRL } from "@/lib/tubex-ai-pack
 import { compressImage, isSupportedImage, type CompressedImage } from "@/lib/tubex-image-compress";
 import "./tubex-ai-credits.css";
 
-type Message = { role: "user" | "assistant"; content: string; image?: string; kind?: "thumbnail" };
+type Message = { role: "user" | "assistant"; content: string; image?: string; kind?: "thumbnail" | "thumb-offer" };
 type ChatSession = { id: string; title: string; updatedAt: number; messages: Message[] };
 type Mode = "fast" | "deep";
 type ChannelVideo = { id: string; title: string; thumbnail: string; publishedAt: string; views: number; likes: number; comments: number; tags?: string[]; description?: string };
@@ -150,6 +150,20 @@ function CreditStore({ quota, packs, upgrade, buying, onBuy, error, compact = fa
 
 /** Pedido de capa digitado no chat: mostra o atalho para gerar a imagem (o chat só devolve texto). */
 const THUMB_REQUEST = /\b(thumb(?:nail)?s?|miniaturas?|capas?)\b/i;
+/** Pedido para CRIAR/REFAZER uma capa (2026-12-18): vai direto para a geração da imagem pronta,
+ *  em vez de virar um briefing em texto. Perguntas ("como melhorar...?") seguem para o chat. */
+const THUMB_WORD = /\b(thumb(?:nail)?s?|miniaturas?|capas?)\b/i;
+const THUMB_VERB = /\b(cri(?:a|e|ar|ando)|ger(?:a|e|ar|ando)|fa(?:z|ç|c)(?:a|er)?|faz|mont(?:a|e|ar)|refa(?:z|ça|ca|zer)|desenh(?:a|e|ar)|corrij(?:a|o)|corrig(?:e|ir)|arrum(?:a|e|ar)|melhor(?:a|e)|quero|preciso|nova|novas|outra)\b/i;
+function isThumbnailCreateRequest(text: string) {
+  const t = text.trim();
+  if (!THUMB_WORD.test(t) || !THUMB_VERB.test(t)) return false;
+  // Pergunta de dúvida ("como...", "por que...", "o que acha...") continua no chat em texto.
+  if (/^(como|por ?que|porque|qual|quais|o que|oque|quando|onde|vale a pena|dicas?|analis|avali|compar)/i.test(t)) return false;
+  if (/\b(só|apenas|somente) (ideias?|texto|briefing|dicas?)\b/i.test(t)) return false;
+  if (/\b(por ?que|porque|entender|expli\w*|anali\w*|avali\w*|compar\w*|dicas?|feedback|opini\w*)\b/i.test(t)) return false;
+  return true;
+}
+const THUMB_TEXT_ONLY = "Me dê só ideias em texto (sem gerar imagem): ";
 
 const STORAGE_KEY = "tubex-ai-conversations-v2";
 const starters = [
@@ -364,6 +378,8 @@ export default function TubeXAIChat() {
   const [thumbnailMode, setThumbnailMode] = useState(false);
   const [thumbnailPrompt, setThumbnailPrompt] = useState("");
   const [thumbnailFiles, setThumbnailFiles] = useState<CompressedImage[]>([]);
+  /** Vídeos do canal cuja capa atual vai como referência (o servidor busca a imagem no YouTube). */
+  const [thumbVideoRefs, setThumbVideoRefs] = useState<ChannelVideo[]>([]);
   /** Cota de thumbnails do plano, somando site e extensão (vem do servidor). */
   const [thumbInfo, setThumbInfo] = useState<{ usedToday: number; usedMonth: number; perDay: number; perMonth: number; unlimited?: boolean } | null>(null);
   useEffect(() => {
@@ -372,7 +388,7 @@ export default function TubeXAIChat() {
     authedFetch("/api/ai/thumbnail", { method: "GET" }).then(r => r.ok ? r.json() : null).then(data => { if (!cancelled && data?.thumbs) setThumbInfo(data.thumbs); }).catch(() => {});
     return () => { cancelled = true; };
   }, [thumbnailMode]);
-  const thumbIncluded = !thumbInfo || thumbInfo.unlimited || (thumbInfo.usedToday < thumbInfo.perDay && (thumbInfo.perMonth <= 0 || thumbInfo.usedMonth < thumbInfo.perMonth));
+  const thumbIncluded = !!thumbInfo && (!!thumbInfo.unlimited || (thumbInfo.usedToday < thumbInfo.perDay && (thumbInfo.perMonth <= 0 || thumbInfo.usedMonth < thumbInfo.perMonth)));
   const [preparingRefs, setPreparingRefs] = useState(false);
   const [imageElapsed, setImageElapsed] = useState(0);
   // Streaming: mensagem que está chegando agora, fase ("lendo canal", "escrevendo"…) e fila.
@@ -583,10 +599,31 @@ export default function TubeXAIChat() {
     setTyping(null); setBusy(false); setLive(null); setPhase(""); setQueueWait(0);
   }
 
+  /** Pedido de capa digitado no chat: abre a geração da imagem pronta já preenchida, sem gastar nada. */
+  function openThumbnailFromChat(value: string, imageFiles: File[], base: Message[]) {
+    if (!active) return;
+    const videos = selectedVideos.slice(0, Math.max(0, 3 - imageFiles.length));
+    const fileNames = imageFiles.map(file => file.name).join(", ");
+    const refsNote = videos.length
+      ? ` Usei a capa atual de ${videos.length === 1 ? `"${videos[0].title.slice(0, 60)}"` : `${videos.length} vídeos escolhidos`} como base.`
+      : imageFiles.length ? " Suas imagens anexadas foram como referência." : "";
+    updateMessages([...base,
+      { role: "user", content: `${value}${fileNames ? `\n📎 ${fileNames}` : ""}` },
+      { role: "assistant", kind: "thumb-offer", content: `Vou criar a **imagem pronta** da sua thumbnail aqui mesmo no TubeX.${refsNote} Confira o pedido no painel logo abaixo e clique em **Gerar thumbnail**: o botão já mostra se ela está **incluída no seu plano** ou se custa créditos, antes de gerar.\n\nA imagem fica pronta para baixar e enviar no YouTube Studio.` },
+    ], active.id);
+    setPrompt(""); setAttachments([]); setError("");
+    setThumbnailPrompt(value.slice(0, 1800)); setThumbnailFiles([]); setThumbVideoRefs(videos); setThumbnailMode(true);
+    if (imageFiles.length) void addThumbnailReferences(imageFiles);
+  }
+
   async function send(text = prompt, base: Message[] = messages, retryCount = 0, queued?: { files: File[] }) {
     const queuedFiles = queued?.files ?? attachments;
     const value = text.trim(); if ((!value && !queuedFiles.length) || (busy && !queued) || !active) return;
     if (queuedFiles.length > 3) { setError("Anexe até 3 arquivos por mensagem."); return; }
+    if (!queued && !imageBusy && isThumbnailCreateRequest(value) && queuedFiles.every(file => file.type.startsWith("image/") || isSupportedImage(file))) {
+      openThumbnailFromChat(value, queuedFiles, base);
+      return;
+    }
     const sessionId = active.id;
     const fileNames = queuedFiles.map(file => file.name).join(", ");
     const next: Message[] = queued ? base : [...base, { role: "user", content: `${value}${fileNames ? `${value ? "\n" : ""}📎 ${fileNames}` : ""}` }];
@@ -808,12 +845,14 @@ export default function TubeXAIChat() {
   async function generateThumbnail(briefOverride?: string, refsOverride?: CompressedImage[]) {
     const brief = (briefOverride ?? thumbnailPrompt).trim();
     const refs = refsOverride ?? thumbnailFiles;
+    const videoRefs = refsOverride ? [] : thumbVideoRefs.slice(0, Math.max(0, 3 - refs.length));
     if (brief.length < 5 || imageBusy || preparingRefs || !active) return;
     const sessionId = active.id;
-    const refsLabel = refs.length ? ` (${refs.length} ${refs.length === 1 ? "imagem" : "imagens"} de referência)` : "";
+    const refCount = refs.length + videoRefs.length;
+    const refsLabel = refCount ? ` (${refCount} ${refCount === 1 ? "imagem" : "imagens"} de referência)` : "";
     const base = [...messages, { role: "user" as const, content: `Criar thumbnail: ${brief}${refsLabel}` }];
     updateMessages(base, sessionId);
-    setThumbnailMode(false); setThumbnailPrompt(""); setThumbnailFiles([]);
+    setThumbnailMode(false); setThumbnailPrompt(""); setThumbnailFiles([]); setThumbVideoRefs([]);
     setImageBusy(true); setImageElapsed(0); setError(""); setUpgradeRequired(false);
     stickRef.current = true;
     const startedAt = Date.now();
@@ -824,7 +863,7 @@ export default function TubeXAIChat() {
       const response = await authedFetch("/api/ai/thumbnail", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: brief, channelContext, references: refs.map(ref => ({ name: ref.name, dataUrl: ref.dataUrl })) }),
+        body: JSON.stringify({ prompt: brief, channelContext, references: refs.map(ref => ({ name: ref.name, dataUrl: ref.dataUrl })), youtubeVideoIds: videoRefs.map(video => video.id) }),
         signal: timeout.signal,
       });
       const payload = await response.json().catch(() => ({}));
@@ -839,14 +878,14 @@ export default function TubeXAIChat() {
       updateMessages([...base, { role: "assistant", kind: "thumbnail", image: payload.image, content: `Pronto! Aqui está sua thumbnail para **${brief.length > 80 ? `${brief.slice(0, 80)}…` : brief}**. Salve a imagem ou peça uma variação.` }], sessionId);
     } catch (e: any) {
       // Devolve o pedido ao painel para tentar de novo sem redigitar.
-      setThumbnailPrompt(brief); setThumbnailFiles(refs); setThumbnailMode(true);
+      setThumbnailPrompt(brief); setThumbnailFiles(refs); setThumbVideoRefs(videoRefs); setThumbnailMode(true);
       setError(timeout.signal.aborted ? "A geração demorou mais que o esperado. Nada foi cobrado; tente novamente (seu pedido continua no painel)." : e?.message || "Falha ao gerar thumbnail.");
     }
     finally { window.clearTimeout(timeoutId); window.clearInterval(ticker); setImageBusy(false); }
   }
 
   async function addThumbnailReferences(files: File[]) {
-    const room = 3 - thumbnailFiles.length;
+    const room = 3 - thumbnailFiles.length - thumbVideoRefs.length;
     if (room <= 0) { setError("Use no máximo 3 imagens de referência."); return; }
     const images = files.filter(isSupportedImage);
     if (!images.length) { setError("Use imagens PNG, JPG ou WebP como referência."); return; }
@@ -1027,7 +1066,13 @@ export default function TubeXAIChat() {
                   <div className="tx-ai-message-col">
                     <div className={`tx-ai-message ${m.role === "user" ? "user" : "assistant"} ${isTyping ? "is-typing" : ""}`}>{m.role === "assistant" ? <AssistantMessage content={content} /> : m.content}</div>
                     {m.image && <figure className="tx-ai-generated tx-ai-generated-inline"><img src={m.image} alt="Thumbnail gerada pelo TubeX AI" loading="lazy"/><figcaption><button type="button" onClick={() => downloadImage(m.image!)}><Download size={14}/> Salvar imagem</button><button type="button" onClick={() => thumbnailVariation(i)}><RefreshCw size={14}/> Fazer variação</button></figcaption></figure>}
-                    {m.role === "assistant" && !isTyping && !m.image && i > 0 && messages[i - 1]?.role === "user" && THUMB_REQUEST.test(messages[i - 1].content) && !messages[i - 1].content.startsWith("Criar thumbnail: ") && (
+                    {m.role === "assistant" && m.kind === "thumb-offer" && i > 0 && messages[i - 1]?.role === "user" && (
+                      <div className="mt-2 flex flex-wrap gap-2 self-start">
+                        {!thumbnailMode && <button type="button" className="tx-ai-generate-btn" disabled={imageBusy} onClick={() => { setThumbnailPrompt(messages[i - 1].content.replace(/\n📎 .*$/, "").slice(0, 1800)); setThumbnailMode(true); }}><WandSparkles size={14}/> Abrir a geração da imagem</button>}
+                        <button type="button" className="tx-ai-tool-btn" disabled={busy} onClick={() => { setThumbnailMode(false); setThumbVideoRefs([]); void send(THUMB_TEXT_ONLY + messages[i - 1].content.replace(/\n📎 .*$/, "")); }}><MessageSquare size={14}/><span>Quero só ideias em texto</span></button>
+                      </div>
+                    )}
+                    {m.role === "assistant" && m.kind !== "thumb-offer" && !isTyping && !m.image && i > 0 && messages[i - 1]?.role === "user" && !messages[i - 1].content.startsWith(THUMB_TEXT_ONLY) && THUMB_REQUEST.test(messages[i - 1].content) && !messages[i - 1].content.startsWith("Criar thumbnail: ") && (
                       <button type="button" className="tx-ai-generate-btn mt-2 self-start" disabled={imageBusy} onClick={() => { setThumbnailPrompt(messages[i - 1].content.slice(0, 1800)); setThumbnailMode(true); }}>
                         <WandSparkles size={14}/> Gerar a imagem desta thumbnail
                       </button>
@@ -1056,11 +1101,22 @@ export default function TubeXAIChat() {
               <div className="flex items-center justify-between"><div className="flex items-center gap-2 text-[13px] font-bold"><ImagePlus size={16} className="text-[var(--tx-blue)]"/> Criar thumbnail</div><button onClick={() => setThumbnailMode(false)} className="tx-ai-icon-btn" aria-label="Fechar"><X size={14}/></button></div>
               <textarea value={thumbnailPrompt} onChange={e => setThumbnailPrompt(e.target.value)} onPaste={pasteThumbnailReferences} onKeyDown={e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void generateThumbnail(); } }} placeholder="Descreva o vídeo, o conceito visual, texto da capa e elementos que deseja incluir... (Ctrl+V para colar uma imagem de referência)" rows={3}/>
               <input ref={thumbnailAttachmentRef} type="file" multiple accept="image/*" className="hidden" onChange={event => { void addThumbnailReferences(Array.from(event.target.files || [])); event.target.value = ""; }}/>
+              {(thumbVideoRefs.length > 0 || selectedVideos.length > 0) && <div className="mt-2 rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-3">
+                {thumbVideoRefs.length > 0 ? <>
+                  <p className="text-xs font-bold">Capa atual usada como base</p>
+                  <p className="mt-0.5 text-[10px] text-[var(--tx-muted)]">A IA cria uma versão nova a partir dela. A capa no YouTube não muda até você enviar a nova no YouTube Studio.</p>
+                  <div className="mt-2 flex flex-wrap gap-2">{thumbVideoRefs.map(video => <span key={video.id} className="flex max-w-[230px] items-center gap-2 rounded-lg border border-[var(--tx-border)] bg-[var(--tx-surface)] p-1.5 text-[10px]">
+                    {video.thumbnail && <img src={video.thumbnail} alt="" className="h-8 w-12 shrink-0 rounded object-cover"/>}
+                    <span className="min-w-0 truncate">{video.title}</span>
+                    <button type="button" disabled={imageBusy} onClick={() => setThumbVideoRefs(current => current.filter(item => item.id !== video.id))} className="shrink-0 rounded p-1 hover:bg-black/10" aria-label={"Não usar a capa de " + video.title}><X size={12}/></button>
+                  </span>)}</div>
+                </> : <button type="button" className="tx-ai-tool-btn" disabled={imageBusy || thumbnailFiles.length >= 3} onClick={() => setThumbVideoRefs(selectedVideos.slice(0, 3 - thumbnailFiles.length))}><RefreshCw size={14}/><span>Refazer a capa {selectedVideos.length === 1 ? "do vídeo escolhido" : `dos ${Math.min(selectedVideos.length, 3)} vídeos escolhidos`}</span></button>}
+              </div>}
               <div className="mt-2 rounded-xl border border-[var(--tx-border)] bg-[var(--tx-surface-2)] p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold">Imagens de referência</p><p className="mt-0.5 text-[10px] text-[var(--tx-muted)]">Fotos, personagens ou capas para inspirar o resultado · até 3 imagens de qualquer tamanho (reduzimos automaticamente)</p></div><button type="button" onClick={() => thumbnailAttachmentRef.current?.click()} disabled={imageBusy || preparingRefs || thumbnailFiles.length >= 3} className="tx-ai-tool-btn">{preparingRefs ? <LoaderCircle size={14} className="animate-spin"/> : <Plus size={14}/>}<span>{preparingRefs ? "Preparando…" : "Adicionar imagens"}</span></button></div>
+                <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold">Imagens de referência</p><p className="mt-0.5 text-[10px] text-[var(--tx-muted)]">Fotos, personagens ou capas para inspirar o resultado · até 3 imagens de qualquer tamanho (reduzimos automaticamente)</p></div><button type="button" onClick={() => thumbnailAttachmentRef.current?.click()} disabled={imageBusy || preparingRefs || thumbnailFiles.length + thumbVideoRefs.length >= 3} className="tx-ai-tool-btn">{preparingRefs ? <LoaderCircle size={14} className="animate-spin"/> : <Plus size={14}/>}<span>{preparingRefs ? "Preparando…" : "Adicionar imagens"}</span></button></div>
                 {thumbnailFiles.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{thumbnailFiles.map((file, index) => <ThumbnailReferencePreview key={`${file.name}:${index}`} file={file} disabled={imageBusy} onRemove={() => setThumbnailFiles(items => items.filter((_, i) => i !== index))}/>)}</div>}
               </div>
-              <div className="flex items-center justify-between gap-3"><p className="text-[10px] text-[var(--tx-muted)]">{thumbnailPrompt.trim().length > 0 && thumbnailPrompt.trim().length < 5 ? "Descreva um pouco mais (mínimo 5 letras)." : (thumbInfo && !thumbInfo.unlimited ? `Seu plano: ${thumbInfo.usedToday} de ${thumbInfo.perDay} hoje${thumbInfo.perMonth > 0 ? ` · ${thumbInfo.usedMonth} de ${thumbInfo.perMonth} no mês` : ""} (site + extensão). Depois disso, 100 créditos cada. Se falhar, não conta.` : "As imagens são usadas só nesta geração. Se falhar, não conta.")}</p><button onClick={() => void generateThumbnail()} disabled={imageBusy || preparingRefs || thumbnailPrompt.trim().length < 5} className="tx-ai-generate-btn">{imageBusy ? <><LoaderCircle size={14} className="animate-spin"/> Gerando…</> : <><WandSparkles size={14}/> {thumbIncluded ? "Gerar thumbnail · incluída no plano" : "Gerar thumbnail · 100 créditos"}</>}</button></div>
+              <div className="flex items-center justify-between gap-3"><p className="text-[10px] text-[var(--tx-muted)]">{thumbnailPrompt.trim().length > 0 && thumbnailPrompt.trim().length < 5 ? "Descreva um pouco mais (mínimo 5 letras)." : (!thumbInfo ? "Verificando quantas thumbnails do seu plano ainda restam…" : thumbInfo.unlimited ? "Gera a imagem pronta. Se falhar, não conta." : `Gera a imagem pronta. Seu plano: ${thumbInfo.usedToday} de ${thumbInfo.perDay} hoje${thumbInfo.perMonth > 0 ? ` · ${thumbInfo.usedMonth} de ${thumbInfo.perMonth} no mês` : ""} (site + extensão). ${thumbIncluded ? "Esta não gasta créditos." : "A cota acabou: esta custa 100 créditos."} Se falhar, não conta.`)}</p><button onClick={() => void generateThumbnail()} disabled={imageBusy || preparingRefs || thumbnailPrompt.trim().length < 5} className="tx-ai-generate-btn">{imageBusy ? <><LoaderCircle size={14} className="animate-spin"/> Gerando…</> : <><WandSparkles size={14}/> {!thumbInfo ? "Gerar thumbnail" : thumbIncluded ? "Gerar thumbnail · incluída no plano" : "Gerar thumbnail · 100 créditos"}</>}</button></div>
             </div>}
             <form onSubmit={e => { e.preventDefault(); void send(); }} className="tx-ai-composer">
               {selectedVideos.length > 0 && <div className="flex flex-wrap gap-2 pb-2">

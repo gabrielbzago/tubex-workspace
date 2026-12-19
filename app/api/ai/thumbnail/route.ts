@@ -11,6 +11,22 @@ export const runtime = "nodejs";
 // Geração com referência pode passar de 60s; o navegador espera até ~115s.
 export const maxDuration = 120;
 
+/** Capa atual de um vídeo do YouTube como referência (só i.ytimg.com, pelo ID do vídeo). */
+async function youtubeThumbDataUrl(videoId: string): Promise<string | null> {
+  for (const size of ["maxresdefault", "hqdefault"]) {
+    try {
+      const res = await fetch(`https://i.ytimg.com/vi/${videoId}/${size}.jpg`, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+      if (!res.ok) continue;
+      const type = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
+      if (!/^image\/(jpeg|png|webp)$/.test(type)) continue;
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (!bytes.length || bytes.length > 2_000_000) continue;
+      return `data:${type};base64,${bytes.toString("base64")}`;
+    } catch {}
+  }
+  return null;
+}
+
 /** Cota de thumbnails do plano (site + extensão somados), para o painel mostrar. */
 export async function GET(request: Request) {
   const user = await getAuthenticatedUser(request);
@@ -37,7 +53,7 @@ export async function POST(request: Request) {
   let thumbStatus: ThumbQuotaStatus | null = null;
   let quotaEmail = "";
   try {
-    const { prompt, title, references: rawReferences } = await request.json();
+    const { prompt, title, references: rawReferences, youtubeVideoIds: rawVideoIds } = await request.json();
     const brief = String(prompt || title || "").trim();
     if (brief.length < 5 || brief.length > 1800) return NextResponse.json({ error: "Descreva a thumbnail em pelo menos 5 caracteres (máximo 1.800)." }, { status: 400 });
     const references = Array.isArray(rawReferences) ? rawReferences : [];
@@ -54,6 +70,10 @@ export async function POST(request: Request) {
       if (totalReferenceBytes > 3_200_000) return NextResponse.json({ error: "As referências somadas ficaram grandes demais. Remova uma imagem e tente de novo." }, { status: 400 });
       imageInputs.push({ image_url: dataUrl });
     }
+    // Refazer a capa de um vídeo do canal: a capa atual entra como primeira referência.
+    const videoIds = (Array.isArray(rawVideoIds) ? rawVideoIds : []).map(id => String(id || "")).filter(id => /^[A-Za-z0-9_-]{11}$/.test(id)).slice(0, Math.max(0, 3 - imageInputs.length));
+    const videoThumbs = (await Promise.all(videoIds.map(youtubeThumbDataUrl))).filter((x): x is string => Boolean(x));
+    if (videoThumbs.length) imageInputs.unshift(...videoThumbs.map(image_url => ({ image_url })));
 
     const resolved = await resolveAccountPlan(user);
     const plan = aiPlanKey(resolved.plan);
@@ -84,7 +104,7 @@ export async function POST(request: Request) {
     reserved = Boolean(attempt);
     const refundNote = included ? "Essa tentativa não contou na sua cota." : "Seus créditos foram devolvidos.";
 
-    const imagePrompt = `Crie uma thumbnail profissional para YouTube, proporção horizontal 16:9, resolução alta, composição cinematográfica, leitura imediata em tela pequena, foco visual único, contraste forte e acabamento premium. Siga fielmente o briefing do usuário. Inclua somente textos, nomes, logotipos, marcas e elementos que o usuário pedir explicitamente. Não acrescente o nome do canal, nome do criador, identidade TubeX, logotipo, marca d'água, assinatura ou qualquer texto por conta própria; o contexto do canal não autoriza adicionar branding à imagem. Se houver texto solicitado, escreva exatamente e corretamente em português. ${imageInputs.length ? "Use as imagens anexadas como referência visual de estilo, personagem ou composição; não adicione elementos que não foram solicitados." : ""} Brief do usuário: ${brief}`;
+    const imagePrompt = `Crie uma thumbnail profissional para YouTube, proporção horizontal 16:9, resolução alta, composição cinematográfica, leitura imediata em tela pequena, foco visual único, contraste forte e acabamento premium. Siga fielmente o briefing do usuário. Inclua somente textos, nomes, logotipos, marcas e elementos que o usuário pedir explicitamente. Não acrescente o nome do canal, nome do criador, identidade TubeX, logotipo, marca d'água, assinatura ou qualquer texto por conta própria; o contexto do canal não autoriza adicionar branding à imagem. Se houver texto solicitado, escreva exatamente e corretamente em português. ${imageInputs.length ? "Use as imagens anexadas como referência visual de estilo, personagem ou composição; não adicione elementos que não foram solicitados." : ""} ${videoThumbs.length ? `${videoThumbs.length === 1 ? "A primeira imagem anexada é a capa atual do vídeo" : `As ${videoThumbs.length} primeiras imagens anexadas são as capas atuais dos vídeos`}: crie uma versão nova e melhor, mantendo o assunto e as pessoas, com mais contraste, foco e leitura em tela pequena.` : ""} Brief do usuário: ${brief}`;
     const hasReferences = imageInputs.length > 0;
     const generationAbort = new AbortController();
     const generationTimeout = setTimeout(() => generationAbort.abort(), 110_000);
