@@ -522,7 +522,7 @@ export default function SeoWorkspace({ user, plan: initialPlan = "free" }: { use
       {!isExpert && analysis.videos.length > visibleVideoLimit && <section className="tx-surface relative overflow-hidden rounded-[20px] border border-[var(--tx-border)] p-5">
         <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[var(--tx-accent)]/[0.04] to-transparent"/>
         <div className="relative flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div><p className="tx-kicker">{isPro ? "RECURSOS EXPERT" : "PRÉVIA FREE"}</p>
+          <div><p className="tx-kicker">{isPro ? "RECURSOS EXPERT" : plan === "start" ? "PRÉVIA START" : "PRÉVIA FREE"}</p>
             <h3 className="mt-1 text-base font-black">{isPro ? "Veja todos os concorrentes, sem cortes" : "Você viu uma amostra. Há mais concorrentes para analisar."}</h3>
             <p className="mt-1 max-w-2xl text-xs leading-5 text-[var(--tx-muted)]">{isPro ? "O Expert libera a lista completa de vídeos, análise aprofundada e pesquisas ilimitadas." : "No Pro, você amplia a análise para até 20 vídeos por pesquisa e desbloqueia Google Trends e mais pesquisas diárias."}</p>
           </div>
@@ -542,11 +542,15 @@ export default function SeoWorkspace({ user, plan: initialPlan = "free" }: { use
 export function UpgradeGate({ kind, plan }: { kind: "quota" | "trends" | "expert" | "tags"; plan: string }) {
   const [closed, setClosed] = useState(false);
   if (closed) return <div className="mt-4 flex justify-end"><button onClick={() => setClosed(false)} className="text-[10px] font-bold text-[var(--tx-accent)]">Ver opções de upgrade</button></div>;
-  const target = plan === "pro" || kind === "expert" ? "expert" : "pro";
+  // A lista completa de palavras-chave já é liberada no Start.
+  const target = plan === "pro" || kind === "expert" ? "expert" : kind === "tags" && plan === "free" ? "start" : "pro";
   const isExpertOffer = target === "expert";
+  const isStartOffer = target === "start";
   const checkout = isExpertOffer
     ? "https://tubex-backend.vercel.app/api/checkout?plan=expert"
-    : "https://tubex-backend.vercel.app/api/checkout?plan=pro";
+    : isStartOffer
+      ? "https://tubex-backend.vercel.app/api/checkout?plan=start"
+      : "https://tubex-backend.vercel.app/api/checkout?plan=pro";
   const title = isExpertOffer
     ? kind === "quota"
       ? "Continue pesquisando sem limites."
@@ -559,28 +563,28 @@ export function UpgradeGate({ kind, plan }: { kind: "quota" | "trends" | "expert
   const description = isExpertOffer
     ? "Com o Expert, você pesquisa sem limite diário, visualiza todos os concorrentes e aprofunda cada oportunidade. Tenha liberdade para validar quantas ideias quiser e planejar seu conteúdo com mais confiança."
     : kind === "quota"
-      ? "Você já aproveitou suas análises gratuitas de hoje. Com o Pro, continue sua pesquisa com até 50 análises por dia, acesse o Google Trends do YouTube e compare até 20 vídeos por palavra-chave."
+      ? "Você já usou suas análises de hoje. Com o Pro, continue sua pesquisa com até 50 análises por dia, acesse o Google Trends do YouTube e compare até 20 vídeos por palavra-chave."
       : kind === "tags"
-        ? "No Free, você experimenta três sugestões por pesquisa. Com o Pro, desbloqueie a lista completa de palavras-chave encontradas em vídeos relevantes e no autocomplete do YouTube, além de até 50 análises diárias e Google Trends."
+        ? "No Free, você experimenta três sugestões por pesquisa. A partir do Start, você vê a lista completa de palavras-chave encontradas em vídeos relevantes e no autocomplete do YouTube, além de até 30 análises diárias."
         : "Com o Pro, acompanhe o interesse ao longo do tempo no Google Trends do YouTube, compare até 20 vídeos por pesquisa e tenha até 50 análises diárias para escolher pautas com mais potencial.";
   return <section className="relative mt-4 overflow-hidden rounded-[20px] border border-[var(--tx-accent)]/35 bg-[linear-gradient(115deg,var(--tx-surface),color-mix(in_srgb,var(--tx-accent)_10%,var(--tx-surface)))] p-5 md:p-6">
     <button aria-label="Fechar mensagem" onClick={() => setClosed(true)} className="absolute right-4 top-4 text-sm text-[var(--tx-muted)] hover:text-[var(--tx-text)]">×</button>
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="max-w-2xl">
-        <p className="tx-kicker">{isExpertOffer ? "TUBEX EXPERT" : "TUBEX PRO"} · MAIS PODER PARA CRESCER</p>
+        <p className="tx-kicker">{isExpertOffer ? "TUBEX EXPERT" : isStartOffer ? "TUBEX START" : "TUBEX PRO"} · MAIS PODER PARA CRESCER</p>
         <h3 className="mt-2 pr-6 text-xl font-black md:text-2xl">{title}</h3>
         <p className="mt-2 text-xs leading-6 text-[var(--tx-muted)]">{description}</p>
         <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-[10px] font-bold text-[var(--tx-text)]">
           {(isExpertOffer
             ? ["Pesquisas ilimitadas", "Todos os vídeos concorrentes", "Mais profundidade em cada oportunidade"]
             : kind === "tags"
-              ? ["Lista completa de palavras-chave", "50 análises por dia", "Google Trends no YouTube"]
+              ? ["Lista completa de palavras-chave", "30 análises por dia"]
               : ["50 análises por dia", "Google Trends no YouTube", "Até 20 vídeos por palavra-chave"]
           ).map(item => <span key={item} className="flex items-center gap-1"><ShieldCheck size={12} className="text-emerald-500"/>{item}</span>)}
         </div>
       </div>
       <div className="flex shrink-0 flex-col gap-2 sm:min-w-[180px]">
-        <a href={checkout} target="_blank" rel="noreferrer" className="tx-btn tx-btn-primary justify-center">{isExpertOffer ? "Quero o Expert · R$49,90/mês" : "Quero o Pro · R$29,90/mês"} <ArrowUpRight size={14}/></a>
+        <a href={checkout} target="_blank" rel="noreferrer" className="tx-btn tx-btn-primary justify-center">{isExpertOffer ? "Quero o Expert · R$49,90/mês" : isStartOffer ? "Quero o Start · R$19,90/mês" : "Quero o Pro · R$29,90/mês"} <ArrowUpRight size={14}/></a>
         <a href="/#planos" className="text-center text-[10px] font-bold text-[var(--tx-muted)] hover:text-[var(--tx-text)]">Ver todos os benefícios</a>
       </div>
     </div>
