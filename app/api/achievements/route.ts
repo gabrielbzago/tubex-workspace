@@ -1,20 +1,11 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
-import { achievementEmailAttachments, buildAchievementEmail } from "@/lib/achievement-email";
-import { getResendFromEmail } from "@/lib/resend-config";
+import { ensureMilestoneCatalog, HISTORY_SOURCES, saoPauloDate, sendPendingCelebrations, unlockAchievements, updateGoals, type ChannelMetrics } from "@/lib/tubex-achievements";
 import { getMarketingConsent, setMarketingConsent } from "@/lib/tubex-marketing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function saoPauloDate() {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(new Date());
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
-}
 
 function jsonError(message: string, status = 400) {
   return NextResponse.json({ success: false, error: message }, { status });
@@ -27,6 +18,9 @@ export async function GET(request: Request) {
   const { data: profile, error: profileError } = await supabaseAdmin
     .from("creator_channel_profiles").select("*").eq("user_id", user.id).maybeSingle();
   if (profileError) return jsonError(`profile_read_failed: ${profileError.message}`, 500);
+
+  // Se o catálogo não puder ser completado agora, a tela abre com os marcos que já existem.
+  await ensureMilestoneCatalog().catch((error) => console.warn("[TubeX achievements]", error.message));
 
   const channelId = profile?.channel_id || "";
   const [catalogResult, unlockedResult, historyResult, goalsResult, preferencesResult] = await Promise.all([
@@ -93,6 +87,7 @@ export async function GET(request: Request) {
     unlocked: unlockedMap.has(item.code),
     unlocked_at: (unlockedMap.get(item.code) as any)?.unlocked_at || null,
     achieved_value: (unlockedMap.get(item.code) as any)?.achieved_value ?? null,
+    evidence: (unlockedMap.get(item.code) as any)?.evidence || null,
     progress: metrics ? Math.min(100, Math.round((Number(metrics[item.metric as keyof typeof metrics] || 0) / Math.max(1, Number(item.threshold))) * 100)) : 0,
     current_value: metrics ? Number(metrics[item.metric as keyof typeof metrics] || 0) : 0,
   }));
@@ -198,78 +193,27 @@ export async function POST(request: Request) {
   const { error: profileError } = await supabaseAdmin.from("creator_channel_profiles").upsert(profile, { onConflict: "user_id" });
   if (profileError) return jsonError(`profile_save_failed: ${profileError.message}`, 500);
 
+  // Inscritos ocultos: o YouTube não informa o número, então essa métrica fica fora dos marcos.
+  const known: ChannelMetrics = { ...metrics };
+  if (stats.subscriberCount === undefined) delete known.subscriber_count;
+  // As conquistas vêm antes do histórico do dia: a comparação usa o último valor guardado.
+  let unlocked;
+  try {
+    unlocked = await unlockAchievements({ userId: user.id, email: user.email || "", channelId: channel.id, metrics: known, source: "youtube_data_api" });
+  } catch (error: any) { return jsonError(error?.message || "unlock_failed", 500); }
+
   const { error: historyError } = await supabaseAdmin.from("channel_metric_history").upsert({
-    user_id: user.id, channel_id: channel.id, snapshot_date: snapshotDate, ...metrics, source: "youtube_data_api",
+    user_id: user.id, channel_id: channel.id, snapshot_date: snapshotDate, ...metrics, source: HISTORY_SOURCES.site,
   }, { onConflict: "user_id,channel_id,snapshot_date" });
   if (historyError) return jsonError(`history_save_failed: ${historyError.message}`, 500);
 
-  const { data: catalog, error: catalogError } = await supabaseAdmin.from("achievement_catalog").select("*").eq("active", true);
-  if (catalogError) return jsonError(`catalog_read_failed: ${catalogError.message}`, 500);
-
-  const metricMap: Record<string, number> = metrics;
-  const newlyUnlocked: any[] = [];
-  for (const achievement of catalog || []) {
-    const value = Number(metricMap[achievement.metric] || 0);
-    if (value < Number(achievement.threshold)) continue;
-    const { data: inserted, error } = await supabaseAdmin.from("user_achievements").upsert({
-      user_id: user.id, channel_id: channel.id, achievement_code: achievement.code,
-      achieved_value: value, evidence: { source: "youtube_data_api", snapshot_date: snapshotDate, threshold: achievement.threshold },
-    }, { onConflict: "user_id,channel_id,achievement_code", ignoreDuplicates: true }).select("id,achievement_code").maybeSingle();
-    if (error) console.warn("[TubeX achievements] unlock failed", achievement.code, error.message);
-    if (inserted?.id) newlyUnlocked.push(achievement);
-  }
-
-  // Keep goal progress in sync with the same verified public metrics.
-  const { data: goals } = await supabaseAdmin.from("achievement_goals").select("*").eq("user_id", user.id).eq("channel_id", channel.id).eq("status", "active");
-  for (const goal of goals || []) {
-    const current = Number(metricMap[goal.metric] || 0);
-    const completed = current >= Number(goal.target_value);
-    await supabaseAdmin.from("achievement_goals").update({
-      current_value: current, status: completed ? "completed" : "active",
-      completed_at: completed ? new Date().toISOString() : null,
-    }).eq("id", goal.id);
-  }
-
-  // Every new achievement enters the optional digest and can trigger an immediate
-  // notification. Duplicate unlocks are excluded by the unique user/channel/code key.
-  if (newlyUnlocked.length && user.email) {
-    const { data: preferences } = await supabaseAdmin.from("achievement_preferences").select("*").eq("user_id", user.id).maybeSingle();
-    const digestRows = newlyUnlocked.map((item: any) => ({
-      user_id: user.id, email: user.email || "", kind: "achievement_digest_item",
-      achievement_code: item.code, status: "pending",
-    }));
-    await supabaseAdmin.from("achievement_email_logs").insert(digestRows);
-
-    const immediate = newlyUnlocked;
-    const resendKey = process.env.RESEND_API_KEY || "";
-    const from = getResendFromEmail();
-    const attachments = await achievementEmailAttachments();
-    if (immediate.length && preferences?.email_enabled !== false && preferences?.important_email_enabled !== false && resendKey && from) {
-      for (const item of immediate) {
-        try {
-          const response = await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              from, to: [user.email],
-              subject: `Sua conquista TubeX: ${item.title} 🏆`,
-              html: buildAchievementEmail({ title: item.title, description: item.description, channel: profile.channel_title || "Seu canal", value: metricMap[item.metric] || item.threshold, channelLogo: profile.channel_thumbnail, inlineBrandLogo: attachments.length > 0 }),
-              ...(attachments.length ? { attachments } : {}),
-            }),
-          });
-          const result = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(result?.message || `resend_http_${response.status}`);
-          await supabaseAdmin.from("achievement_email_logs").insert({ user_id: user.id, email: user.email, kind: "important_achievement", status: "sent", provider_id: result?.id || null });
-        } catch (mailError: any) {
-          await supabaseAdmin.from("achievement_email_logs").insert({ user_id: user.id, email: user.email, kind: "important_achievement", status: "failed", error: String(mailError?.message || mailError).slice(0, 500) });
-        }
-      }
-    }
-  }
+  await updateGoals(user.id, channel.id, known);
+  // Falha no e-mail não derruba a sincronização: a checagem automática tenta de novo.
+  if (unlocked.celebrated.length) await sendPendingCelebrations({ userId: user.id, channelId: channel.id }).catch((error) => console.warn("[TubeX achievements] email", error.message));
 
   return NextResponse.json({
     success: true, channel: { id: channel.id, title: profile.channel_title, thumbnail: profile.channel_thumbnail },
-    metrics, newlyUnlocked: newlyUnlocked.map((item: any) => ({ code: item.code, title: item.title, tier: item.tier })),
+    metrics, recognized: unlocked.recognized.length, newlyUnlocked: unlocked.celebrated.map((item: any) => ({ code: item.code, title: item.title, tier: item.tier })),
     syncedAt: profile.last_synced_at,
   });
 }

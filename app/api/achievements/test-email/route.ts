@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
 import { isTubeXOwner } from "@/lib/tubex-owner";
 import { achievementEmailAttachments, buildAchievementEmail } from "@/lib/achievement-email";
+import { pickFeatured } from "@/lib/tubex-milestones";
 import { getResendFromEmail } from "@/lib/resend-config";
 
 export const runtime = "nodejs";
@@ -30,16 +31,17 @@ export async function POST(request: Request) {
     .maybeSingle();
   if (profileError) return NextResponse.json({ error: "profile_read_failed" }, { status: 500 });
 
-  const { data: latest, error: achievementError } = await supabaseAdmin
+  const { data: unlocked, error: achievementError } = await supabaseAdmin
     .from("user_achievements")
-    .select("achievement_code,achieved_value,unlocked_at")
+    .select("achievement_code,achieved_value,unlocked_at,evidence,achievement_catalog(metric,threshold)")
     .eq("user_id", user.id)
     .order("unlocked_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .limit(1000);
   if (achievementError) return NextResponse.json({ error: "achievement_read_failed" }, { status: 500 });
+  // Mesma conquista que aparece em destaque na tela.
+  const latest = pickFeatured((unlocked || []).map((row: any) => ({ ...row, metric: row.achievement_catalog?.metric || "", threshold: Number(row.achievement_catalog?.threshold || 0) })));
 
-  let sample = latest;
+  let sample: { achievement_code: string; achieved_value: number; unlocked_at: string | null } | undefined = latest;
   if (!sample && ownerTest) {
     const { data: example, error } = await supabaseAdmin.from("achievement_catalog")
       .select("code,title,description,tier,points,threshold").eq("active", true)

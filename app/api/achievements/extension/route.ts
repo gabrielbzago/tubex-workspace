@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { HISTORY_SOURCES, saoPauloDate, sendPendingCelebrations, unlockAchievements, updateGoals, type ChannelMetrics } from "@/lib/tubex-achievements";
+import { CHANNEL_METRICS } from "@/lib/tubex-milestones";
 
 /**
  * Conquistas para a extensão TubeX (v4.4.46+), no MESMO banco das conquistas do site:
@@ -32,11 +34,16 @@ const BANDS = [
   { key: "Elite", min: 1000000, max: Number.MAX_SAFE_INTEGER },
 ];
 
-function saoPauloDate(offsetDays = 0) {
-  const d = new Date(Date.now() - offsetDays * 86400000);
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
-  const v = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-  return `${v.year}-${v.month}-${v.day}`;
+// A extensão foi desenhada para uma lista curta. Com o catálogo ampliado, ela recebe os marcos
+// clássicos de sempre mais os dois últimos alcançados e os dois próximos de cada métrica.
+const CLASSIC = new Set(["subs_100", "subs_500", "subs_1000", "subs_5000", "subs_10000", "subs_50000", "subs_100000", "views_1000", "views_10000", "views_100000", "views_1000000", "videos_10", "videos_50", "videos_100", "videos_500"]);
+function shortList<T extends { code: string; metric: string; threshold: number; unlocked: boolean }>(items: T[]) {
+  const keep = new Set<string>();
+  for (const metric of CHANNEL_METRICS) {
+    const own = items.filter((item) => item.metric === metric).sort((a, b) => a.threshold - b.threshold);
+    [...own.filter((item) => item.unlocked).slice(-2), ...own.filter((item) => !item.unlocked).slice(0, 2)].forEach((item) => keep.add(item.code));
+  }
+  return items.filter((item) => !CHANNEL_METRICS.includes(item.metric as any) || CLASSIC.has(item.code) || keep.has(item.code));
 }
 
 // Usuário do Supabase Auth pelo e-mail. Usa a função SQL (migração 20261201) e,
@@ -147,7 +154,9 @@ export async function POST(request: Request) {
     // Mesmas gravações do "Atualizar meu canal" do site.
     const { error: pErr } = await supabaseAdmin.from("creator_channel_profiles").upsert(profile, { onConflict: "user_id" });
     if (pErr) return json({ success: false, error: `profile_save_failed: ${pErr.message}` }, 500);
-    await supabaseAdmin.from("channel_metric_history").upsert({ user_id: userId, channel_id: channel.id, snapshot_date: snapshotDate, ...metrics, source: "tubex_extension" }, { onConflict: "user_id,channel_id,snapshot_date" });
+    const known: ChannelMetrics = { subscriber_count: metrics.subscriber_count, total_views: metrics.total_views, video_count: metrics.video_count };
+    const historyRow = { user_id: userId, channel_id: channel.id, snapshot_date: snapshotDate, ...known, source: HISTORY_SOURCES.extension };
+    if (stats.subscriberCount === undefined) delete known.subscriber_count; // inscritos ocultos
 
     // Comparação semanal com outros criadores da mesma faixa.
     const weekly = await myWeeklyViews(token).catch(() => null);
@@ -156,37 +165,21 @@ export async function POST(request: Request) {
     const audit = body?.audit && Number.isFinite(Number(body.audit.score)) ? Math.max(0, Math.min(100, Math.round(Number(body.audit.score)))) : null;
     if (audit != null) metrics.channel_audit_score = audit;
 
+    // As conquistas vêm antes do histórico do dia: a comparação usa o último valor guardado.
+    const { celebrated } = await unlockAchievements({
+      userId, email, channelId: channel.id, metrics: known, source: "tubex_extension",
+      extras: {
+        ...(cohort?.top_pct != null ? { weekly_top_pct_inv: { value: metrics.weekly_top_pct_inv, achievedValue: Number(cohort.weekly_views || 0), evidence: { top_pct: cohort.top_pct, weekly_views: cohort.weekly_views, band: cohort.band, sample_size: cohort.sample_size, week_end: cohort.week_end } } } : {}),
+        ...(audit != null ? { channel_audit_score: { value: audit, evidence: { audit_days: Number(body.audit.days) || null, audit_date: String(body.audit.date || "") } } } : {}),
+      },
+    });
+    const { error: hErr } = await supabaseAdmin.from("channel_metric_history").upsert(historyRow, { onConflict: "user_id,channel_id,snapshot_date" });
+    if (hErr) console.warn("[TubeX achievements ext] history", hErr.message);
+    await updateGoals(userId, channel.id, known);
+    if (celebrated.length) await sendPendingCelebrations({ userId, channelId: channel.id }).catch((error) => console.warn("[TubeX achievements ext] email", error.message));
+
     const { data: catalog, error: cErr } = await supabaseAdmin.from("achievement_catalog").select("*").eq("active", true).order("category").order("threshold");
     if (cErr) return json({ success: false, error: `catalog_read_failed: ${cErr.message}` }, 500);
-
-    const newlyUnlocked: any[] = [];
-    for (const a of catalog || []) {
-      if (!(a.metric in metrics)) continue;
-      const value = Number(metrics[a.metric] || 0);
-      if (value < Number(a.threshold)) continue;
-      const evidence: any = { source: "tubex_extension", snapshot_date: snapshotDate, threshold: a.threshold };
-      if (a.metric === "weekly_top_pct_inv" && cohort) Object.assign(evidence, { top_pct: cohort.top_pct, weekly_views: cohort.weekly_views, band: cohort.band, sample_size: cohort.sample_size, week_end: cohort.week_end });
-      if (a.metric === "channel_audit_score") Object.assign(evidence, { audit_days: Number(body.audit.days) || null, audit_date: String(body.audit.date || "") });
-      const { data: ins, error } = await supabaseAdmin.from("user_achievements").upsert({
-        user_id: userId, channel_id: channel.id, achievement_code: a.code,
-        achieved_value: a.metric === "weekly_top_pct_inv" ? Number(cohort?.weekly_views || 0) : value, evidence,
-      }, { onConflict: "user_id,channel_id,achievement_code", ignoreDuplicates: true }).select("id").maybeSingle();
-      if (error) console.warn("[TubeX achievements ext] unlock failed", a.code, error.message);
-      if (ins?.id) newlyUnlocked.push(a);
-    }
-
-    // Metas do site seguem os mesmos números.
-    const { data: goals } = await supabaseAdmin.from("achievement_goals").select("*").eq("user_id", userId).eq("channel_id", channel.id).eq("status", "active");
-    for (const g of goals || []) {
-      const cur = Number(metrics[g.metric] || 0);
-      const done = cur >= Number(g.target_value);
-      await supabaseAdmin.from("achievement_goals").update({ current_value: cur, status: done ? "completed" : "active", completed_at: done ? new Date().toISOString() : null }).eq("id", g.id);
-    }
-    // Conquistas novas entram no resumo semanal do site (o mesmo do "Atualizar meu canal").
-    if (newlyUnlocked.length) {
-      await supabaseAdmin.from("achievement_email_logs").insert(newlyUnlocked.map((a) => ({ user_id: userId, email, kind: "achievement_digest_item", achievement_code: a.code, status: "pending" })));
-    }
-
     const { data: unlockedRows } = await supabaseAdmin.from("user_achievements").select("achievement_code,unlocked_at,achieved_value,evidence").eq("user_id", userId).eq("channel_id", channel.id);
     const um = new Map((unlockedRows || []).map((r: any) => [r.achievement_code, r]));
     const achievements = (catalog || []).map((a: any) => {
@@ -203,8 +196,8 @@ export async function POST(request: Request) {
     return json({
       success: true,
       channel: { id: channel.id, title: profile.channel_title, thumbnail: profile.channel_thumbnail, ...metrics },
-      cohort, achievements, points,
-      newlyUnlocked: newlyUnlocked.map((a) => ({ code: a.code, title: a.title, tier: a.tier })),
+      cohort, achievements: shortList(achievements), points,
+      newlyUnlocked: celebrated.map((a) => ({ code: a.code, title: a.title, tier: a.tier })),
       syncedAt: profile.last_synced_at,
     });
   } catch (error: any) {

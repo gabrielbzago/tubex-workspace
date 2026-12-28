@@ -12,6 +12,9 @@ const OWNER_USER_IDS = new Set([
   ...split(process.env.NEXT_PUBLIC_OWNER_USER_IDS),
 ]);
 
+/** E-mails do dono do site (o principal e os configurados no ambiente). */
+export const ownerEmails = () => [...OWNER_EMAILS];
+
 const OWNER_ROLES = new Set(["owner", "admin", "administrator"]);
 
 function rowIsOwner(row: any) {

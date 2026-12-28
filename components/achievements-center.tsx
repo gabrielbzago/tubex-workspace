@@ -5,12 +5,15 @@ import { Award, Bell, CheckCircle2, Circle, Crown, Flame, Loader2, Mail, Play, R
 import { supabase } from "@/lib/supabase";
 import { getGoogleAccessToken } from "@/lib/tubex-google-token-client";
 import { connectYouTube } from "@/lib/tubex-youtube";
+import { isRetroactive, pickFeatured } from "@/lib/tubex-milestones";
 
 type Achievement = {
   code: string; title: string; description: string; category: string; metric: string;
   threshold: number; tier: string; points: number; importance: string;
   unlocked: boolean; unlocked_at: string | null; progress: number; current_value: number;
+  evidence?: { retroactive?: boolean } | null;
 };
+const PAGE_SIZE = 12;
 type Payload = {
   profile: any;
   cohort: {
@@ -63,6 +66,7 @@ export default function AchievementsCenter({ user }: { user: any }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [filter, setFilter] = useState("all");
+  const [visible, setVisible] = useState(PAGE_SIZE);
   const [goalTitle, setGoalTitle] = useState("");
   const [goalMetric, setGoalMetric] = useState("subscriber_count");
   const [goalTarget, setGoalTarget] = useState("");
@@ -118,6 +122,8 @@ export default function AchievementsCenter({ user }: { user: any }) {
       if (!response.ok) throw new Error(result?.error || "Não foi possível sincronizar o canal.");
       setNotice(result.newlyUnlocked?.length
         ? `Parabéns! ${result.newlyUnlocked.length} nova(s) conquista(s) desbloqueada(s).`
+        : result.recognized > 0
+        ? `Canal atualizado. ${result.recognized === 1 ? "1 marco que você já tinha alcançado entrou" : `${result.recognized} marcos que você já tinha alcançado entraram`} na sua coleção.`
         : "Métricas do canal atualizadas.");
       await load();
     } catch (err: any) { setError(err?.message || "Falha na sincronização."); }
@@ -133,10 +139,22 @@ export default function AchievementsCenter({ user }: { user: any }) {
     return () => { active = false; };
   }, [load, sync]);
 
-  const filtered = useMemo(() => (data?.achievements || []).filter(item => filter === "all" || (filter === "unlocked" ? item.unlocked : filter === "locked" ? !item.unlocked : item.category === filter)), [data, filter]);
+  // Ordem: o próximo marco de cada tipo, depois as conquistadas (maiores primeiro) e o restante.
+  const filtered = useMemo(() => {
+    const items = (data?.achievements || []).filter(item => filter === "all" || (filter === "unlocked" ? item.unlocked : filter === "locked" ? !item.unlocked : item.category === filter));
+    const nextCodes = new Set<string>();
+    const seen = new Set<string>();
+    for (const item of [...items].sort((a, b) => a.threshold - b.threshold)) {
+      if (!item.unlocked && !seen.has(item.metric)) { seen.add(item.metric); nextCodes.add(item.code); }
+    }
+    const group = (item: Achievement) => nextCodes.has(item.code) ? 0 : item.unlocked ? 1 : 2;
+    return [...items].sort((a, b) => group(a) - group(b)
+      || (group(a) === 1 ? Number(isRetroactive(a)) - Number(isRetroactive(b)) || b.points - a.points || b.threshold - a.threshold : b.progress - a.progress || a.threshold - b.threshold));
+  }, [data, filter]);
+  useEffect(() => { setVisible(PAGE_SIZE); }, [filter]);
   const unlockedCount = data?.achievements.filter(item => item.unlocked).length || 0;
   const next = data?.achievements.filter(item => !item.unlocked).sort((a, b) => b.progress - a.progress)[0];
-  const featuredAchievement = data?.achievements.filter(item => item.unlocked).sort((a, b) => new Date(b.unlocked_at || 0).getTime() - new Date(a.unlocked_at || 0).getTime())[0];
+  const featuredAchievement = pickFeatured((data?.achievements || []).filter(item => item.unlocked));
 
   async function sendTestAchievementEmail() {
     setSendingTestEmail(true); setError(""); setNotice("");
@@ -211,7 +229,7 @@ ${avatarMarkup}
 <rect x="530" y="1010" width="52" height="36" rx="10" fill="#ff173d"/><path d="M551 1018l18 10-18 10z" fill="#fff"/>
 <text x="610" y="1038" fill="#e6eaf2" font-family="Arial,sans-serif" font-size="34" font-weight="800">${channel}</text>
 <rect x="250" y="1090" width="700" height="2" fill="#ffffff" fill-opacity=".15"/>
-<text x="600" y="1150" fill="#9faabd" font-family="Arial,sans-serif" font-size="20" font-weight="700" letter-spacing="3" text-anchor="middle">CONQUISTADO EM ${xml(date).toUpperCase()}</text>
+<text x="600" y="1150" fill="#9faabd" font-family="Arial,sans-serif" font-size="20" font-weight="700" letter-spacing="3" text-anchor="middle">${isRetroactive(featuredAchievement) ? "MARCO DO CANAL" : `CONQUISTADO EM ${xml(date).toUpperCase()}`}</text>
 <rect x="230" y="1190" width="740" height="70" rx="18" fill="#ffffff" fill-opacity=".055" stroke="#ffffff" stroke-opacity=".12"/>
 <text x="600" y="1234" fill="#f4c542" font-family="Arial,sans-serif" font-size="22" font-weight="800" text-anchor="middle">SUA EVOLUÇÃO MERECE SER RECONHECIDA</text>
 <text x="600" y="1300" fill="#aab4c5" font-family="Arial,sans-serif" font-size="17" font-weight="700" letter-spacing="3" text-anchor="middle">COMPARTILHE SUA CONQUISTA</text>
@@ -310,7 +328,7 @@ ${socialMarks}
           <h3 className="mt-4 text-2xl font-black leading-tight">{featuredAchievement.title}</h3>
           <p className="mt-2 text-4xl font-black text-[#f4c542]">{fmt(featuredAchievement.current_value)}</p>
           <div className="mt-3 flex items-center justify-center gap-2 text-sm font-extrabold text-slate-100"><span className="grid h-6 w-8 place-items-center rounded-md bg-red-600"><Play size={15} fill="white"/></span>{data.profile.channel_title}</div>
-          <p className="mt-4 text-[10px] font-semibold uppercase tracking-widest text-slate-400">Conquistado em {featuredAchievement.unlocked_at ? new Date(featuredAchievement.unlocked_at).toLocaleDateString("pt-BR") : "hoje"}</p>
+          <p className="mt-4 text-[10px] font-semibold uppercase tracking-widest text-slate-400">{isRetroactive(featuredAchievement) ? "Marco do canal" : `Conquistado em ${featuredAchievement.unlocked_at ? new Date(featuredAchievement.unlocked_at).toLocaleDateString("pt-BR") : "hoje"}`}</p>
           <div className="mt-5 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-[10px] font-bold tracking-wider text-slate-200">SUA EVOLUÇÃO MERECE SER RECONHECIDA</div>
           <p className="mt-4 text-[10px] tracking-widest text-slate-400">TUBEXAI.COM.BR</p>
         </div>
@@ -334,16 +352,17 @@ ${socialMarks}
     <section className="tx-surface rounded-2xl p-5">
       <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="tx-kicker">Biblioteca</p><h2 className="text-xl font-black">Todas as conquistas</h2></div><div className="flex flex-wrap gap-2">{[["all","Todas"],["unlocked","Desbloqueadas"],["locked","Bloqueadas"],["subscribers","Inscritos"],["views","Visualizações"],["publishing","Publicações"],["weekly","Semana"],["audit","Auditoria"]].map(([value,label])=><button key={value} onClick={()=>setFilter(value)} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${filter===value?"border-[var(--tx-accent)] bg-[var(--tx-accent-soft)]":"border-[var(--tx-border)] text-[var(--tx-muted)]"}`}>{label}</button>)}</div></div>
       <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {filtered.map(item=>{ const medal = tierPalette[item.tier] || tierPalette.bronze; return <article key={item.code} className={`tx-medal-card group relative overflow-hidden rounded-2xl border p-4 transition-all duration-300 ${item.unlocked ? "is-unlocked" : "is-locked"}`} style={{ ["--medal-color" as any]: medal.main, ["--medal-soft" as any]: medal.soft, ["--medal-glow" as any]: medal.glow } as React.CSSProperties}>
+        {filtered.slice(0, visible).map(item=>{ const medal = tierPalette[item.tier] || tierPalette.bronze; return <article key={item.code} className={`tx-medal-card group relative overflow-hidden rounded-2xl border p-4 transition-all duration-300 ${item.unlocked ? "is-unlocked" : "is-locked"}`} style={{ ["--medal-color" as any]: medal.main, ["--medal-soft" as any]: medal.soft, ["--medal-glow" as any]: medal.glow } as React.CSSProperties}>
           <div className="pointer-events-none absolute -right-8 -top-10 h-32 w-32 rounded-full opacity-70 blur-3xl" style={{ background: medal.glow }}/>
           <div className="relative flex items-start justify-between gap-3">
             <div className="tx-medal-emblem"><div className="tx-medal-ribbon"/><div className="tx-medal-core"><Award size={25} strokeWidth={1.8}/></div></div>
             <div className="flex flex-col items-end gap-1"><span className="rounded-full px-2.5 py-1 text-[9px] font-black uppercase tracking-[.14em]" style={{ color: medal.main, background: medal.soft, border: `1px solid ${medal.main}44` }}>{tierLabels[item.tier] || item.tier}</span><span className={`text-[9px] font-bold uppercase tracking-wider ${item.unlocked ? "text-emerald-400" : "text-[var(--tx-muted)]"}`}>{item.unlocked ? "Desbloqueada" : "Em progresso"}</span></div>
           </div>
           <h3 className="relative mt-4 text-sm font-black tracking-tight">{item.title}</h3><p className="relative mt-1 min-h-10 text-xs leading-5 text-[var(--tx-muted)]">{item.description}</p>
-          {item.unlocked ? <div className="relative mt-4 flex items-center justify-between border-t border-white/10 pt-3"><p className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-400"><CheckCircle2 size={14}/> Conquistada</p><span className="text-[10px] text-[var(--tx-muted)]">{item.unlocked_at ? new Date(item.unlocked_at).toLocaleDateString("pt-BR") : "Hoje"}</span></div> : <div className="relative mt-4 border-t border-white/10 pt-3"><div className="mb-2 flex items-center justify-between text-[10px]"><span className="font-bold text-[var(--tx-muted)]">PROGRESSO</span><strong style={{ color: medal.main }}>{Math.round(item.progress)}%</strong></div><Progress value={item.progress}/><p className="mt-2 text-[10px] text-[var(--tx-muted)]">{fmt(item.current_value)} / {fmt(item.threshold)} · {item.points} pontos</p></div>}
+          {item.unlocked ? <div className="relative mt-4 flex items-center justify-between border-t border-white/10 pt-3"><p className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-400"><CheckCircle2 size={14}/> Conquistada</p><span className="text-[10px] text-[var(--tx-muted)]">{isRetroactive(item) ? "Já alcançada" : item.unlocked_at ? new Date(item.unlocked_at).toLocaleDateString("pt-BR") : "Hoje"}</span></div> : <div className="relative mt-4 border-t border-white/10 pt-3"><div className="mb-2 flex items-center justify-between text-[10px]"><span className="font-bold text-[var(--tx-muted)]">PROGRESSO</span><strong style={{ color: medal.main }}>{Math.round(item.progress)}%</strong></div><Progress value={item.progress}/><p className="mt-2 text-[10px] text-[var(--tx-muted)]">{fmt(item.current_value)} / {fmt(item.threshold)} · {item.points} pontos</p></div>}
         </article>})}
       </div>
+      {filtered.length > visible && <button type="button" onClick={()=>setVisible(count=>count + PAGE_SIZE)} className="tx-btn mt-4 w-full justify-center">Mostrar mais ({filtered.length - visible})</button>}
       {!filtered.length && <p className="py-8 text-center text-sm text-[var(--tx-muted)]">Nenhuma conquista nesta categoria.</p>}
     </section>
 
@@ -357,11 +376,11 @@ ${socialMarks}
         </form>
         <div className="mt-5 space-y-3">{(data?.goals || []).map(goal=><div key={goal.id} className="rounded-xl border border-[var(--tx-border)] p-3"><div className="flex justify-between gap-3"><strong className="text-sm">{goal.title}</strong><span className="text-xs text-[var(--tx-muted)]">{goal.status==="completed"?"Concluída":"Em andamento"}</span></div><Progress value={Math.min(100,goal.current_value/Math.max(1,goal.target_value)*100)}/><p className="mt-1 text-xs text-[var(--tx-muted)]">{fmt(goal.current_value)} / {fmt(goal.target_value)}</p></div>)}</div>
       </div>
-      <div className="tx-surface rounded-2xl p-5"><p className="tx-kicker flex items-center gap-2"><Mail size={14}/> Notificações</p><h2 className="mt-1 text-xl font-black">Seu resumo TubeX</h2><p className="mt-2 text-sm text-[var(--tx-muted)]">Receba um resumo semanal com novas conquistas e evolução do canal. Não enviaremos mensagens quando não houver novidades.</p>
+      <div className="tx-surface rounded-2xl p-5"><p className="tx-kicker flex items-center gap-2"><Mail size={14}/> Notificações</p><h2 className="mt-1 text-xl font-black">Seu resumo TubeX</h2><p className="mt-2 text-sm text-[var(--tx-muted)]">Quando seu canal alcança um marco, o parabéns chega por e-mail, mesmo sem abrir o TubeX. O resumo semanal reúne as novas conquistas e só é enviado quando há novidades.</p>
         <div className="mt-4 space-y-3">
           <Preference label="Receber e-mails do TubeX Conquistas" checked={data?.preferences.email_enabled !== false} onChange={(v: boolean)=>savePreferences("email_enabled",v)}/>
           <Preference label="Resumo semanal" checked={data?.preferences.weekly_digest_enabled !== false} onChange={(v: boolean)=>savePreferences("weekly_digest_enabled",v)}/>
-          <Preference label="Avisos de conquistas importantes" checked={data?.preferences.important_email_enabled !== false} onChange={(v: boolean)=>savePreferences("important_email_enabled",v)}/>
+          <Preference label="Parabéns quando o canal alcança um marco" checked={data?.preferences.important_email_enabled !== false} onChange={(v: boolean)=>savePreferences("important_email_enabled",v)}/>
           <Preference label="Receber novidades, anúncios e ofertas do TubeX" checked={data?.preferences.marketing_enabled === true} onChange={(v: boolean)=>savePreferences("marketing_enabled",v)}/>
         </div>
         <div className="mt-5 rounded-xl bg-[var(--tx-surface-2)] p-3 text-xs text-[var(--tx-muted)]"><ShieldCheck size={14} className="mb-1"/> As métricas públicas são obtidas do YouTube Data API. Métricas privadas, como CTR, retenção e receita, serão adicionadas apenas com autorização do YouTube Analytics.</div>

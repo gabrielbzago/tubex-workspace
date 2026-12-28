@@ -29,7 +29,16 @@ Nenhum arquivo do ZIP `backend.zip` foi alterado nesta entrega. O backend já co
 ## Limites conhecidos desta primeira entrega
 - O catálogo inicial usa métricas públicas da YouTube Data API. CTR, retenção, horas assistidas e receita não são concedidos nem estimados: exigem consulta específica à YouTube Analytics API e permissões adequadas.
 - A comparação por faixa é uma amostra de canais públicos acompanhados pelo TubeX, não representa todos os canais do YouTube. O percentil só aparece com pelo menos 10 canais na mesma faixa.
-- A atualização de métricas próprias ocorre quando o criador abre o módulo com autorização válida ou clica em **Atualizar meu canal**. Não armazenamos refresh tokens Google no servidor nesta versão; portanto, não há coleta privada autônoma em background.
+- As métricas são atualizadas pela checagem automática (veja abaixo) e também quando o criador abre a aba ou clica em **Atualizar meu canal**.
+- O YouTube arredonda os inscritos para baixo em 3 algarismos (12.345 aparece como 12.300). O marco só é comemorado quando o número oficial chega nele.
 - O resumo semanal envia apenas quando há conquistas novas na fila. Não envia mensagens vazias.
 - O envio semanal depende do Vercel Cron e de `CRON_SECRET`, `RESEND_API_KEY` e `RESEND_FROM_EMAIL` válidos.
 - O código foi preparado para integração com a estrutura recebida, mas deve passar por build/teste no ambiente Vercel e por teste real com Supabase, YouTube e Resend antes de ser considerado produção validada.
+
+
+## Checagem automática e parabéns por e-mail (28/12/2026)
+- `GET|POST /api/achievements/check` (com `Authorization: Bearer CRON_SECRET`) confere os marcos de todos os canais conectados e manda o parabéns pelo Resend, um e-mail por canal.
+- O `vercel.json` chama a rota 1x por dia (12:00 UTC, 09:00 de Brasília). Para checar a cada 15 minutos em qualquer plano da Vercel, rode `supabase/tubex-achievements-cron.sql` depois do deploy.
+- Os marcos ficam em `lib/tubex-milestones.ts` e entram sozinhos no `achievement_catalog`; não precisa de SQL.
+- Marco cruzado nos últimos 7 dias (comparado ao histórico do canal) gera e-mail. Marco mais antigo entra na coleção em silêncio, marcado como "Já alcançada".
+- Os números vêm de `YOUTUBE_API_KEY`, se existir na Vercel, ou da conexão Google do dono do site.
