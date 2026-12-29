@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getResendFromEmail } from "@/lib/resend-config";
+import { resendPost } from "@/lib/resend-send";
+import { createHash } from "node:crypto";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,6 +35,7 @@ export async function GET(request: Request) {
 
   let sent = 0;
   let skipped = 0;
+  let limited = 0;
   for (const [userId, items] of grouped) {
     const { data: prefs } = await supabaseAdmin.from("achievement_preferences").select("*").eq("user_id", userId).maybeSingle();
     if (prefs?.email_enabled === false || prefs?.weekly_digest_enabled === false) {
@@ -49,13 +52,17 @@ export async function GET(request: Request) {
     const html = `<!doctype html><html><body style="margin:0;background:#f3f4f6;font-family:Arial,sans-serif;color:#171923"><div style="max-width:600px;margin:24px auto;background:#fff;border-radius:18px;overflow:hidden"><div style="background:#171923;padding:24px;color:#f5c84c;font-weight:800;font-size:24px">TubeX <span style="color:#fff">Conquistas</span></div><div style="padding:28px"><p style="color:#b18419;font-weight:700;letter-spacing:1px">SEU RESUMO DA SEMANA</p><h1 style="font-size:26px">Sua evolução merece ser comemorada!</h1><p>Confira as conquistas recentes de <strong>${safeChannel}</strong>.</p><ul style="padding-left:20px">${list}</ul><div style="background:#f7f7f8;border-radius:12px;padding:16px;margin:22px 0"><strong>Seu canal agora</strong><p>Inscritos: ${Number(profile?.subscriber_count || 0).toLocaleString("pt-BR")}<br>Visualizações: ${Number(profile?.total_views || 0).toLocaleString("pt-BR")}<br>Vídeos: ${Number(profile?.video_count || 0).toLocaleString("pt-BR")}</p></div><a href="${escapeHtml(process.env.NEXT_PUBLIC_APP_URL || "https://tubex.app.br")}/dashboard" style="display:inline-block;background:#f5c84c;color:#171923;padding:13px 20px;border-radius:9px;text-decoration:none;font-weight:700">Ver minhas conquistas</a><p style="font-size:12px;color:#858b98;margin-top:28px">Você recebe este resumo conforme suas preferências de notificações do TubeX.</p></div></div></body></html>`;
 
     try {
-      const response = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from, to: [items[0].email], subject: `Seu resumo semanal de conquistas TubeX`, html }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result?.message || `resend_http_${response.status}`);
+      const response = await resendPost("/emails", { from, to: [items[0].email], subject: `Seu resumo semanal de conquistas TubeX`, html }, { idempotencyKey: `tubex-weekly-${createHash("sha256").update(items.map(x => x.id).join("|")).digest("hex")}` });
+      if (!response.ok) {
+        if (response.rateLimited || response.quotaExceeded) {
+          // Barrado por limite: nada foi enviado, então o resumo continua na fila em vez de se perder.
+          await supabaseAdmin.from("achievement_email_logs").update({ error: response.error.slice(0, 500) }).in("id", items.map(x => x.id));
+          if (response.quotaExceeded || ++limited >= 2) break;
+          continue;
+        }
+        throw new Error(response.error);
+      }
+      const result = response.data;
       await supabaseAdmin.from("achievement_email_logs").update({ status: "sent", provider_id: result?.id || null, error: null }).in("id", items.map(x => x.id));
       await supabaseAdmin.from("achievement_preferences").upsert({ user_id: userId, last_digest_sent_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: "user_id" });
       sent += 1;

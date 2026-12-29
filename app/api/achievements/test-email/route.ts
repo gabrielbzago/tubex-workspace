@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedUser } from "@/lib/tubex-backend";
-import { isTubeXOwner } from "@/lib/tubex-owner";
+import { isTubeXOwner, ownerDeliveryEmail } from "@/lib/tubex-owner";
 import { achievementEmailAttachments, buildAchievementEmail } from "@/lib/achievement-email";
 import { pickFeatured } from "@/lib/tubex-milestones";
 import { getResendFromEmail } from "@/lib/resend-config";
@@ -17,7 +17,7 @@ export async function POST(request: Request) {
   const ownerTest = body?.ownerTest === true;
   if (ownerTest && !(await isTubeXOwner(user))) return NextResponse.json({ error: "forbidden" }, { status: 403 });
 
-  const email = String(user.email || "").trim();
+  const email = ownerTest ? await ownerDeliveryEmail(user) : String(user.email || "").trim();
   if (!email) return NextResponse.json({ error: "account_email_not_found" }, { status: 400 });
 
   const apiKey = process.env.RESEND_API_KEY;

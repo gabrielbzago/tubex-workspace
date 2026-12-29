@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { achievementEmailAttachments, buildAchievementEmail } from "@/lib/achievement-email";
 import { getResendFromEmail } from "@/lib/resend-config";
+import { resendPost } from "@/lib/resend-send";
 import { CHANNEL_METRICS, MILESTONES, type ChannelMetric } from "@/lib/tubex-milestones";
 
 /**
@@ -148,20 +149,13 @@ async function channelIdentity(userId: string, channelId: string) {
 }
 
 type Mail = { from: string; to: string[]; subject: string; html: string; attachments?: unknown[] };
+class MailError extends Error { constructor(message: string, readonly rateLimited: boolean, readonly quotaExceeded: boolean) { super(message); } }
 async function sendEmail(mail: Mail, idempotencyKey: string) {
-  for (let attempt = 0; ; attempt++) {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify(mail),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (response.ok) return String(result?.id || "");
-    // Mesmo parabéns já aceito pelo Resend (ex.: canal ligado a duas contas da mesma pessoa).
-    if (response.status === 409) return "";
-    if (response.status === 429 && attempt < 2) { await new Promise((resolve) => setTimeout(resolve, 1100)); continue; }
-    throw new Error(result?.message || `resend_http_${response.status}`);
-  }
+  const result = await resendPost("/emails", mail, { idempotencyKey });
+  if (result.ok) return String(result.data?.id || "");
+  // Mesmo parabéns já aceito pelo Resend (ex.: canal ligado a duas contas da mesma pessoa).
+  if (result.status === 409) return "";
+  throw new MailError(result.error, result.rateLimited, result.quotaExceeded);
 }
 
 /** Envia os parabéns pendentes (de um canal ou de todos). Um e-mail por canal. */
@@ -188,6 +182,7 @@ export async function sendPendingCelebrations(options: { userId?: string; channe
     groups.set(key, [...(groups.get(key) || []), row]);
   }
 
+  let limited = 0;
   for (const rows of groups.values()) {
     if (options.deadline && Date.now() > options.deadline) break;
     const { user_id: userId, channel_id: channelId } = rows[0];
@@ -228,6 +223,8 @@ export async function sendPendingCelebrations(options: { userId?: string; channe
       summary.failed++;
       await supabaseAdmin.from("user_achievements").update({ email_notified_at: null }).in("id", claimed.map((row: any) => row.id));
       await supabaseAdmin.from("achievement_email_logs").insert({ user_id: userId, email, kind: "important_achievement", status: "failed", error: String(mailError?.message || mailError).slice(0, 500) });
+      // Limite do Resend persistindo: para por aqui. O que falta continua pendente para a próxima checagem.
+      if (mailError?.quotaExceeded || (mailError?.rateLimited && ++limited >= 2)) break;
     }
   }
   return summary;

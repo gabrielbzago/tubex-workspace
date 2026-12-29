@@ -88,6 +88,23 @@ async function ownsChannelOfOwner(userId: string): Promise<boolean> {
   return false;
 }
 
+/**
+ * [29/12/2026] E-mail de verdade do owner para receber testes. No canal de marca a conta logada tem um
+ * e-mail técnico do Google (@pages.plusgoogle.com) que não recebe nada: usa o da conta principal.
+ * Chame só depois de isTubeXOwner.
+ */
+export async function ownerDeliveryEmail(user: any): Promise<string> {
+  if (!isBrandEmail(user?.email)) return String(user.email).trim().toLowerCase();
+  const principalId = String(user?.app_metadata?.tubex_principal_user_id || "").trim();
+  if (principalId) {
+    try {
+      const { data } = await supabaseAdmin.auth.admin.getUserById(principalId);
+      if (data?.user && !isBrandEmail(data.user.email) && await isOwnerIdentity(data.user)) return String(data.user.email).trim().toLowerCase();
+    } catch {}
+  }
+  return ownerEmails()[0] || "";
+}
+
 /** Owner pela identidade direta: ids/e-mails configurados, role do app_metadata ou linha owner em users. */
 export async function isOwnerIdentity(user: any): Promise<boolean> {
   if (!user?.id) return false;

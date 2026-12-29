@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { isTubeXOwner } from "@/lib/tubex-owner";
+import { isTubeXOwner, ownerDeliveryEmail } from "@/lib/tubex-owner";
 import { fetchAllPages } from "@/lib/tubex-paged";
 import { createHmac } from "node:crypto";
 import { getResendFromEmail } from "@/lib/resend-config";
+import { resendLastEvent, resendPost } from "@/lib/resend-send";
 import { consentMap } from "@/lib/tubex-marketing";
 
 export const runtime = "nodejs";
@@ -59,8 +60,11 @@ async function feedbackRecipients() {
   return [...byEmail.values()];
 }
 
+// Canal de marca: e-mail técnico do Google que não recebe mensagens. Enviar para ele só gera devolução.
+const isTechnicalEmail = (email: string) => /@pages\.plusgoogle\.com$/i.test(email);
+
 async function filteredRecipients(filters: Filters, type: CampaignType = "marketing") {
-  const list = type === "feedback" ? await feedbackRecipients() : await recipients();
+  const list = (type === "feedback" ? await feedbackRecipients() : await recipients()).filter((r: any) => !isTechnicalEmail(r.email));
   if (!filters.minDays && filters.audience === "all") return list;
   const [installs, users] = await Promise.all([
     filters.minDays ? fetchAllPages((from, to) => supabaseAdmin.from("tubex_installations").select("email,first_seen").not("email", "is", null).range(from, to)) : Promise.resolve({ rows: [] as any[] } as any),
@@ -142,9 +146,8 @@ function unsubscribeUrl(userId: string, email: string, kind: CampaignType = "mar
 export async function POST(request: Request) {
   const admin = await owner(request);
   if (!admin) return NextResponse.json({ error: "forbidden" }, { status: 403 });
-  const apiKey = process.env.RESEND_API_KEY || "";
   const from = getResendFromEmail();
-  if (!apiKey || !from) return NextResponse.json({ error: "Configure RESEND_API_KEY e RESEND_FROM_EMAIL." }, { status: 503 });
+  if (!process.env.RESEND_API_KEY || !from) return NextResponse.json({ error: "Configure RESEND_API_KEY e RESEND_FROM_EMAIL." }, { status: 503 });
   const body = await request.json().catch(() => ({}));
   const subject = String(body.subject || "").trim().slice(0, 160);
   const content = String(body.content || "").trim().slice(0, 12_000);
@@ -153,13 +156,13 @@ export async function POST(request: Request) {
   // Teste: manda só para o e-mail do próprio Owner, com o mesmo layout.
   let list: any[];
   if (body.test === true) {
-    list = [{ id: String(admin.id), email: String(admin.email || "").trim().toLowerCase(), name: String(admin.user_metadata?.full_name || admin.user_metadata?.name || "Owner") }].filter(r => r.email);
+    list = [{ id: String(admin.id), email: await ownerDeliveryEmail(admin), name: String(admin.user_metadata?.full_name || admin.user_metadata?.name || "Owner") }].filter(r => r.email);
   } else {
     try { list = await filteredRecipients(readFilters(body), type); }
     catch (error: any) { return NextResponse.json({ error: error?.message || "Falha nos filtros. Nada foi enviado." }, { status: 503 }); }
   }
   const campaign = `campaign:${type === "feedback" ? "feedback:" : ""}${body.test === true ? "test:" : ""}${crypto.randomUUID()}`;
-  let sent = 0, failed = 0;
+  let sent = 0, failed = 0, firstId = "", lastError = "";
   for (let offset = 0; offset < list.length; offset += 100) {
     const group = list.slice(offset, offset + 100);
     const batch = group.map((recipient) => {
@@ -175,16 +178,24 @@ export async function POST(request: Request) {
     });
     try {
       // Um destinatário por mensagem evita expor os e-mails uns aos outros.
-      const response = await fetch("https://api.resend.com/emails/batch", { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", "Idempotency-Key": `${campaign}:${offset}` }, body: JSON.stringify(batch) });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result?.message || `resend_http_${response.status}`);
-      const ids: any[] = Array.isArray(result?.data) ? result.data : [];
+      // Cada lote de até 100 e-mails conta como UMA requisição no limite do Resend.
+      const response = await resendPost("/emails/batch", batch, { idempotencyKey: `${campaign}:${offset}`, maxWaitMs: 12_000 });
+      if (!response.ok) throw new Error(response.error);
+      const ids: any[] = Array.isArray(response.data?.data) ? response.data.data : [];
+      firstId ||= String(ids[0]?.id || "");
       await supabaseAdmin.from("achievement_email_logs").insert(group.map((recipient, index) => ({ user_id: recipient.id || null, email: recipient.email, kind: campaign, status: "sent", provider_id: ids[index]?.id || null })));
       sent += group.length;
     } catch (error: any) {
+      lastError = String(error?.message || error).slice(0, 300);
       await supabaseAdmin.from("achievement_email_logs").insert(group.map((recipient) => ({ user_id: recipient.id || null, email: recipient.email, kind: campaign, status: "failed", error: String(error?.message || error).slice(0, 500) })));
       failed += group.length;
     }
   }
-  return NextResponse.json({ success: true, recipients: list.length, sent, failed });
+  if (body.test === true) {
+    // "Aceito pelo Resend" não é "entregue": espera um pouco e lê o que aconteceu com o teste.
+    let lastEvent = "";
+    if (sent && firstId) { await new Promise((resolve) => setTimeout(resolve, 4000)); lastEvent = await resendLastEvent(firstId); }
+    return NextResponse.json({ success: true, recipients: list.length, sent, failed, to: list[0]?.email || "", lastEvent, error: lastError || null });
+  }
+  return NextResponse.json({ success: true, recipients: list.length, sent, failed, error: lastError || null });
 }
