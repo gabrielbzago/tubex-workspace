@@ -4,6 +4,7 @@ import { fetchAllPages } from "@/lib/tubex-paged";
 import { refreshGoogleAccessToken } from "@/lib/tubex-google-token";
 import { ownerEmails } from "@/lib/tubex-owner";
 import { HISTORY_SOURCES, isCurrentSource, saoPauloDate, sendPendingCelebrations, unlockAchievements, updateGoals, type ChannelMetrics } from "@/lib/tubex-achievements";
+import { campaignSlotsToday } from "@/lib/tubex-campaigns";
 import { CHANNEL_METRICS, crossedMilestone } from "@/lib/tubex-milestones";
 
 /**
@@ -167,7 +168,7 @@ async function run(request: Request) {
     }
 
     // 3) Parabéns por e-mail (inclui os que falharam em checagens anteriores).
-    const emails = await sendPendingCelebrations({ deadline: mailDeadline });
+    const emails = await sendPendingCelebrations({ deadline: mailDeadline, keepFree: await campaignSlotsToday().catch(() => 0) });
 
     // 4) Metas e o resumo do canal na tela inicial.
     const processedKeys = new Set(toProcess.map(([key]) => key));

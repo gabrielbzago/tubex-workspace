@@ -42,3 +42,9 @@ Nenhum arquivo do ZIP `backend.zip` foi alterado nesta entrega. O backend já co
 - Os marcos ficam em `lib/tubex-milestones.ts` e entram sozinhos no `achievement_catalog`; não precisa de SQL.
 - Marco cruzado nos últimos 7 dias (comparado ao histórico do canal) gera e-mail. Marco mais antigo entra na coleção em silêncio, marcado como "Já alcançada".
 - Os números vêm de `YOUTUBE_API_KEY`, se existir na Vercel, ou da conexão Google do dono do site.
+
+## Cota do Resend e fila de envio (29/12/2026)
+- Limite: 100 e-mails por dia para tudo (`RESEND_DAILY_LIMIT` na Vercel muda; 0 = sem limite). O dia vira às 21h de Brasília.
+- Marcos de 1 mil inscritos ou mais e de 1 milhão de visualizações ou mais saem no mesmo dia. Os outros usam o que sobra na checagem diária, por até 14 dias.
+- Ordem do dia (UTC): 12h conquistas, 13h campanhas aos poucos, 14h resumo semanal com o que sobrar.
+- Campanha aos poucos: rode `supabase/tubex-email-campaigns-20261229.sql` antes do deploy.

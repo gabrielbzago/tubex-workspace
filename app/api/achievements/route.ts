@@ -209,7 +209,7 @@ export async function POST(request: Request) {
 
   await updateGoals(user.id, channel.id, known);
   // Falha no e-mail não derruba a sincronização: a checagem automática tenta de novo.
-  if (unlocked.celebrated.length) await sendPendingCelebrations({ userId: user.id, channelId: channel.id }).catch((error) => console.warn("[TubeX achievements] email", error.message));
+  if (unlocked.celebrated.length) await sendPendingCelebrations({ userId: user.id, channelId: channel.id, urgentOnly: true }).catch((error) => console.warn("[TubeX achievements] email", error.message));
 
   return NextResponse.json({
     success: true, channel: { id: channel.id, title: profile.channel_title, thumbnail: profile.channel_thumbnail },

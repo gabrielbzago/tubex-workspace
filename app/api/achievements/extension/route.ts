@@ -176,7 +176,7 @@ export async function POST(request: Request) {
     const { error: hErr } = await supabaseAdmin.from("channel_metric_history").upsert(historyRow, { onConflict: "user_id,channel_id,snapshot_date" });
     if (hErr) console.warn("[TubeX achievements ext] history", hErr.message);
     await updateGoals(userId, channel.id, known);
-    if (celebrated.length) await sendPendingCelebrations({ userId, channelId: channel.id }).catch((error) => console.warn("[TubeX achievements ext] email", error.message));
+    if (celebrated.length) await sendPendingCelebrations({ userId, channelId: channel.id, urgentOnly: true }).catch((error) => console.warn("[TubeX achievements ext] email", error.message));
 
     const { data: catalog, error: cErr } = await supabaseAdmin.from("achievement_catalog").select("*").eq("active", true).order("category").order("threshold");
     if (cErr) return json({ success: false, error: `catalog_read_failed: ${cErr.message}` }, 500);

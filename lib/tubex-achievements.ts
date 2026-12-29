@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { achievementEmailAttachments, buildAchievementEmail } from "@/lib/achievement-email";
 import { getResendFromEmail } from "@/lib/resend-config";
 import { resendPost } from "@/lib/resend-send";
+import { RESERVE_SYSTEM, RESERVE_URGENT, resendBudget } from "@/lib/resend-budget";
 import { CHANNEL_METRICS, MILESTONES, type ChannelMetric } from "@/lib/tubex-milestones";
 
 /**
@@ -14,7 +15,10 @@ import { CHANNEL_METRICS, MILESTONES, type ChannelMetric } from "@/lib/tubex-mil
  * - Marco que o canal já tinha há tempo: entra na coleção em silêncio (evidence.retroactive).
  *
  * O e-mail pendente fica marcado em user_achievements (evidence.celebrate = "pending" e
- * email_notified_at vazio). Se o Resend falhar, a próxima checagem tenta de novo por 3 dias.
+ * email_notified_at vazio). Se o Resend falhar, a próxima checagem tenta de novo por 14 dias.
+ *
+ * Fila por prioridade (o Resend grátis tem 100 e-mails por dia para tudo): marco grande sai no mesmo dia;
+ * os outros usam o que sobra da cota e podem sair nos dias seguintes. Quem espera sobe na fila.
  */
 export type ChannelMetrics = Partial<Record<ChannelMetric, number>>;
 
@@ -25,7 +29,7 @@ export const isCurrentSource = (source: unknown) => Object.values(HISTORY_SOURCE
 const DAY = 86_400_000;
 const RECENT_DAYS = 7;
 const HISTORY_DAYS = 30;
-const RETRY_DAYS = 3;
+const RETRY_DAYS = 14;
 
 export function saoPauloDate(offsetDays = 0) {
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" })
@@ -158,13 +162,24 @@ async function sendEmail(mail: Mail, idempotencyKey: string) {
   throw new MailError(result.error, result.rateLimited, result.quotaExceeded);
 }
 
-/** Envia os parabéns pendentes (de um canal ou de todos). Um e-mail por canal. */
-export async function sendPendingCelebrations(options: { userId?: string; channelId?: string; deadline?: number } = {}) {
+/** 1 = sai hoje (1 mil inscritos ou mais, 1 milhão de views ou mais); 2 = pode ficar para amanhã; 3 = o que sobrar. */
+export function celebrationPriority(metric: string, threshold: number): 1 | 2 | 3 {
+  if (metric === "subscriber_count") return threshold >= 1_000 ? 1 : threshold >= 100 ? 2 : 3;
+  if (metric === "total_views") return threshold >= 1_000_000 ? 1 : threshold >= 10_000 ? 2 : 3;
+  return threshold >= 100 ? 2 : 3;
+}
+
+/**
+ * Envia os parabéns pendentes (de um canal ou de todos). Um e-mail por canal, do mais importante para o
+ * menos. Com `urgentOnly`, só os marcos grandes: os outros esperam a checagem diária.
+ * `keepFree` é o espaço da cota de hoje já prometido às campanhas.
+ */
+export async function sendPendingCelebrations(options: { userId?: string; channelId?: string; deadline?: number; urgentOnly?: boolean; keepFree?: number } = {}) {
   const from = getResendFromEmail();
-  const summary = { sent: 0, failed: 0, skipped: 0 };
+  const summary = { sent: 0, failed: 0, skipped: 0, postponed: 0 };
   if (!process.env.RESEND_API_KEY || !from) return summary;
 
-  let query = supabaseAdmin.from("user_achievements").select("id,user_id,channel_id,achievement_code,achieved_value")
+  let query = supabaseAdmin.from("user_achievements").select("id,user_id,channel_id,achievement_code,achieved_value,unlocked_at")
     .is("email_notified_at", null).eq("evidence->>celebrate", "pending").gte("unlocked_at", new Date(Date.now() - RETRY_DAYS * DAY).toISOString());
   if (options.userId) query = query.eq("user_id", options.userId);
   if (options.channelId) query = query.eq("channel_id", options.channelId);
@@ -182,9 +197,21 @@ export async function sendPendingCelebrations(options: { userId?: string; channe
     groups.set(key, [...(groups.get(key) || []), row]);
   }
 
+  const queue = [...groups.values()].map((rows) => {
+    const priority = Math.min(...rows.map((row) => { const item: any = byCode.get(row.achievement_code); return item ? celebrationPriority(item.metric, Number(item.threshold)) : 3; }));
+    const oldest = Math.min(...rows.map((row) => new Date(row.unlocked_at).getTime()));
+    // A cada 2 dias de espera, sobe um degrau (sem passar na frente dos marcos grandes).
+    return { rows, priority, oldest, rank: priority === 1 ? 0 : Math.max(1, priority - Math.floor((Date.now() - oldest) / (2 * DAY))) };
+  }).filter((entry) => !options.urgentOnly || entry.priority === 1).sort((a, b) => a.rank - b.rank || a.oldest - b.oldest);
+  if (!queue.length) return summary;
+  // Sem saber a cota, segue enviando: o próprio Resend recusa o excesso e a fila continua guardada.
+  let left = (await resendBudget())?.remaining ?? Infinity;
+
   let limited = 0;
-  for (const rows of groups.values()) {
-    if (options.deadline && Date.now() > options.deadline) break;
+  for (const [index, { rows, priority }] of queue.entries()) {
+    if (options.deadline && Date.now() > options.deadline) { summary.postponed = queue.length - index; break; }
+    // A fila está em ordem: se este não cabe na cota de hoje, os próximos também não.
+    if (left <= (priority === 1 ? RESERVE_SYSTEM : RESERVE_URGENT + (options.keepFree || 0))) { summary.postponed = queue.length - index; break; }
     const { user_id: userId, channel_id: channelId } = rows[0];
     // Reserva antes de enviar: duas checagens ao mesmo tempo não mandam o mesmo e-mail.
     const { data: claimed, error: claimError } = await supabaseAdmin.from("user_achievements")
@@ -218,6 +245,7 @@ export async function sendPendingCelebrations(options: { userId?: string; channe
         ...(attachments.length ? { attachments } : {}),
       }, `tubex-achievement-${key}`);
       summary.sent++;
+      left--;
       await supabaseAdmin.from("achievement_email_logs").insert({ user_id: userId, email, kind: "important_achievement", achievement_code: main.code, status: "sent", provider_id: providerId || null });
     } catch (mailError: any) {
       summary.failed++;

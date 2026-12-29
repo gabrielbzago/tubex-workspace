@@ -3,6 +3,8 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getResendFromEmail } from "@/lib/resend-config";
 import { resendPost } from "@/lib/resend-send";
 import { createHash } from "node:crypto";
+import { RESERVE_URGENT, resendBudget } from "@/lib/resend-budget";
+import { campaignSlotsToday } from "@/lib/tubex-campaigns";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,10 +22,16 @@ export async function GET(request: Request) {
     return NextResponse.json({ success: false, error: "resend_environment_missing" }, { status: 500 });
   }
 
+  // Roda todo dia, mas o resumo continua semanal: só entra o que foi conquistado até a última segunda,
+  // 12:00 UTC. Quem não couber na cota de segunda recebe nos dias seguintes.
+  const cutoff = new Date();
+  cutoff.setUTCHours(12, 0, 0, 0);
+  cutoff.setUTCDate(cutoff.getUTCDate() - ((cutoff.getUTCDay() + 6) % 7));
+  if (cutoff.getTime() > Date.now()) cutoff.setUTCDate(cutoff.getUTCDate() - 7);
   const { data: pending, error } = await supabaseAdmin
     .from("achievement_email_logs")
     .select("id,user_id,email,kind,achievement_code,created_at")
-    .eq("kind", "achievement_digest_item").eq("status", "pending")
+    .eq("kind", "achievement_digest_item").eq("status", "pending").lt("created_at", cutoff.toISOString())
     .order("created_at", { ascending: true }).limit(500);
   if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 });
 
@@ -36,6 +44,9 @@ export async function GET(request: Request) {
   let sent = 0;
   let skipped = 0;
   let limited = 0;
+  // Último da fila: usa só o que sobrou depois das conquistas e das campanhas.
+  const budget = grouped.size ? await resendBudget() : null;
+  let left = (budget?.remaining ?? Infinity) - RESERVE_URGENT - (grouped.size ? await campaignSlotsToday().catch(() => 0) : 0);
   for (const [userId, items] of grouped) {
     const { data: prefs } = await supabaseAdmin.from("achievement_preferences").select("*").eq("user_id", userId).maybeSingle();
     if (prefs?.email_enabled === false || prefs?.weekly_digest_enabled === false) {
@@ -44,6 +55,7 @@ export async function GET(request: Request) {
       continue;
     }
 
+    if (left <= 0) break;
     const { data: profile } = await supabaseAdmin.from("creator_channel_profiles").select("channel_title,subscriber_count,total_views,video_count").eq("user_id", userId).maybeSingle();
     const codes = [...new Set(items.map(x => String(x.achievement_code || "")).filter(Boolean))];
     const { data: achievements } = await supabaseAdmin.from("achievement_catalog").select("code,title,description,tier,points").in("code", codes);
@@ -66,6 +78,7 @@ export async function GET(request: Request) {
       await supabaseAdmin.from("achievement_email_logs").update({ status: "sent", provider_id: result?.id || null, error: null }).in("id", items.map(x => x.id));
       await supabaseAdmin.from("achievement_preferences").upsert({ user_id: userId, last_digest_sent_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: "user_id" });
       sent += 1;
+      left--;
     } catch (err: any) {
       await supabaseAdmin.from("achievement_email_logs").update({ status: "failed", error: String(err?.message || err).slice(0, 500) }).in("id", items.map(x => x.id));
     }

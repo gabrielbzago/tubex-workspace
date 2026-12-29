@@ -10,7 +10,7 @@ const GAP_MS = 250;
 let nextSlot = 0;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function waitTurn() {
+export async function waitTurn() {
   const now = Date.now();
   const slot = Math.max(now, nextSlot);
   nextSlot = slot + GAP_MS;
